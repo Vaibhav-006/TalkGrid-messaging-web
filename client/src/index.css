@@ -2194,3 +2194,170 @@ a {
     padding-top: max(16px, env(safe-area-inset-top, 0px));
   }
 }
+
+/* ── Reply feature ──────────────────────────────────────────────── */
+
+/* Ensure message-bubble is positioned for the reply button */
+.message-bubble {
+  position: relative;
+}
+
+/* ── Desktop: reply button always visible beside each bubble ── */
+.message-reply-btn {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  background: transparent;
+  border: none;
+  color: var(--text-muted, #94a3b8);
+  border-radius: 50%;
+  width: 28px;
+  height: 28px;
+  font-size: 1rem;
+  line-height: 1;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.35;
+  transition: opacity 0.18s, color 0.18s, background 0.18s, transform 0.18s;
+  z-index: 4;
+  padding: 0;
+}
+
+/* "their" messages → button on the right; "my" messages → button on the left */
+.message-row:not(.me) .message-bubble .message-reply-btn {
+  right: -34px;
+}
+.message-row.me .message-bubble .message-reply-btn {
+  left: -34px;
+}
+
+/* Brighten when bubble OR button itself is hovered */
+.message-bubble:hover .message-reply-btn,
+.message-reply-btn:hover {
+  opacity: 1;
+  color: var(--accent, #14b8a6);
+  background: rgba(20, 184, 166, 0.15);
+  transform: translateY(-50%) scale(1.15);
+}
+
+/* ── Mobile: hide button, swipe gesture triggers reply ── */
+@media (max-width: 767px) {
+  .message-reply-btn {
+    display: none;
+  }
+
+  /* Bubble slides during swipe */
+  .message-bubble--swiping {
+    transition: transform 0.05s linear;
+  }
+  /* Bubble snaps back after swipe */
+  .message-bubble--snap-back {
+    transition: transform 0.32s cubic-bezier(0.25, 0.46, 0.45, 0.94);
+    transform: translateX(0) !important;
+  }
+
+  /* Teal flash when reply threshold is hit */
+  @keyframes replyFlash {
+    0%   { box-shadow: 0 0 0 2px rgba(20, 184, 166, 0.7); }
+    60%  { box-shadow: 0 0 0 5px rgba(20, 184, 166, 0.25); }
+    100% { box-shadow: none; }
+  }
+  .message-bubble--triggered {
+    animation: replyFlash 0.45s ease forwards;
+  }
+}
+
+/* Reply quote block inside a bubble */
+.reply-quote {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border-left: 3px solid var(--accent, #14b8a6);
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.22);
+  padding: 5px 10px;
+  margin-bottom: 6px;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.reply-quote-sender {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--accent, #14b8a6);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.reply-quote-content {
+  font-size: 0.8rem;
+  color: var(--text-muted, #94a3b8);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 260px;
+}
+
+/* Reply preview bar above the input */
+.reply-preview-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
+  background: rgba(20, 184, 166, 0.1);
+  border-top: 1px solid rgba(20, 184, 166, 0.25);
+  border-bottom: 1px solid rgba(20, 184, 166, 0.15);
+  animation: replyBarIn 0.18s ease;
+}
+
+@keyframes replyBarIn {
+  from { opacity: 0; transform: translateY(6px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
+.reply-preview-content {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.reply-preview-sender {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--accent, #14b8a6);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.reply-preview-text {
+  font-size: 0.8rem;
+  color: var(--text-muted, #94a3b8);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.reply-preview-close {
+  background: none;
+  border: none;
+  color: var(--text-muted, #94a3b8);
+  font-size: 1.2rem;
+  line-height: 1;
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 4px;
+  transition: color 0.15s, background 0.15s;
+  flex-shrink: 0;
+}
+
+.reply-preview-close:hover {
+  color: var(--text, #f1f5f9);
+  background: rgba(255, 255, 255, 0.08);
+}
+

@@ -117,6 +117,9 @@ export function useE2EE({ userId, peerId, peerPublicKey }) {
     const receiverId = Number(options.receiverId ?? peerId);
     let recipientPublicKey = options.recipientPublicKey ?? peerPublicKey;
     const conversationId = options.conversationId ?? null;
+    const replyToId = options.replyToId ?? null;
+    const replyToContent = options.replyToContent ?? null;
+    const replyToSenderName = options.replyToSenderName ?? null;
 
     if (!keysReady || !privateKeyRef.current) {
       throw new Error('Encryption keys not ready');
@@ -147,7 +150,10 @@ export function useE2EE({ userId, peerId, peerPublicKey }) {
       conversationId != null ? Number(conversationId) : null,
       receiverId,
       ciphertext,
-      iv
+      iv,
+      replyToId,
+      replyToContent,
+      replyToSenderName
     );
   }, [keysReady, peerId, peerPublicKey, getSharedKeyForPeer]);
 

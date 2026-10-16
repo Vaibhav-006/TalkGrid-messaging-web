@@ -8,6 +8,9 @@ async function saveAndBroadcastEncryptedMessage(io, {
   ciphertext,
   iv,
   conversationId,
+  replyToId = null,
+  replyToContent = null,
+  replyToSenderName = null,
 }) {
   const sid = Number(senderId);
   const rid = Number(receiverId);
@@ -41,6 +44,9 @@ async function saveAndBroadcastEncryptedMessage(io, {
       content: ENCRYPTED_PREVIEW,
       ciphertext,
       iv,
+      replyToId,
+      replyToContent,
+      replyToSenderName,
     });
   }
 
@@ -57,6 +63,9 @@ async function saveAndBroadcastEncryptedMessage(io, {
     encrypted: true,
     createdAt,
     created_at: createdAt,
+    reply_to_id: replyToId,
+    reply_to_content: replyToContent,
+    reply_to_sender_name: replyToSenderName,
   };
 
   if (io) {

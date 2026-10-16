@@ -116,11 +116,11 @@ export async function getConversation(id) {
   return data;
 }
 
-export async function sendMessage(conversationId, content) {
+export async function sendMessage(conversationId, content, replyToId = null, replyToContent = null, replyToSenderName = null) {
   const res = await fetch(`${API}/messages/send`, {
     method: 'POST',
     headers: headers(),
-    body: JSON.stringify({ conversationId, content }),
+    body: JSON.stringify({ conversationId, content, replyToId, replyToContent, replyToSenderName }),
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || 'Failed to send message');
@@ -128,11 +128,11 @@ export async function sendMessage(conversationId, content) {
 }
 
 /** Send an encrypted direct message (ciphertext + IV already computed client-side). */
-export async function sendEncryptedMessage(conversationId, receiverId, ciphertext, iv) {
+export async function sendEncryptedMessage(conversationId, receiverId, ciphertext, iv, replyToId = null, replyToContent = null, replyToSenderName = null) {
   const res = await fetch(`${API}/messages/send-encrypted`, {
     method: 'POST',
     headers: headers(),
-    body: JSON.stringify({ conversationId, receiverId, ciphertext, iv }),
+    body: JSON.stringify({ conversationId, receiverId, ciphertext, iv, replyToId, replyToContent, replyToSenderName }),
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || 'Failed to send encrypted message');

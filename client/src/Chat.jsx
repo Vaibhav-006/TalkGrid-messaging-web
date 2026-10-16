@@ -49,6 +49,7 @@ const [selectedStatuses, setSelectedStatuses] = useState(null);
   const [peerKeyError, setPeerKeyError] = useState('');
   const [sendError, setSendError] = useState('');
   const [typingUsers, setTypingUsers] = useState({});
+  const [replyingTo, setReplyingTo] = useState(null); // { id, content, senderName }
   const typingTimeoutRef = useRef(null);
   const messagesEndRef = useRef(null);
   const chatMessagesRef = useRef(null);
@@ -165,6 +166,7 @@ useEffect(() => {
       setInputValue('');
       setLoading(false);
       setShowGroupSettings(false);
+      setReplyingTo(null);
       return;
     }
     setShowChatMenu(false);
@@ -585,6 +587,10 @@ useEffect(() => {
     if (!content || !selectedId) return;
     setInputValue('');
     setSendError('');
+    const replyId = replyingTo?.id ?? null;
+    const replyContent = replyingTo?.content ?? null;
+    const replySenderName = replyingTo?.senderName ?? null;
+    setReplyingTo(null);
     if (textareaRef.current) textareaRef.current.style.height = 'auto';
 
     const sock = getSocket();
@@ -601,6 +607,9 @@ useEffect(() => {
           conversationId: selectedId,
           receiverId: other.id,
           recipientPublicKey: peerPublicKey,
+          replyToId: replyId,
+          replyToContent: replyContent,
+          replyToSenderName: replySenderName,
         });
         setMessages((prev) => {
           const id = normalizeId(sent?.id);
@@ -614,6 +623,9 @@ useEffect(() => {
             iv: sent.iv,
             encrypted: true,
             created_at: sent.created_at ?? sent.createdAt ?? new Date().toISOString(),
+            reply_to_id: replyId,
+            reply_to_content: replyContent,
+            reply_to_sender_name: replySenderName,
           }];
         });
         setTimeout(() => messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 50);
@@ -626,7 +638,7 @@ useEffect(() => {
           setInputValue(content);
           return;
         }
-        await api.sendMessage(selectedId, content);
+        await api.sendMessage(selectedId, content, replyId, replyContent, replySenderName);
         setTimeout(() => messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 50);
       }
     } catch (err) {
@@ -1162,18 +1174,85 @@ useEffect(() => {
                 </div>
               ) : (
                 messages.map((msg, index) => {
-                  const isMe = msg.sender_id === user.id;
+                  const isMe = Number(msg.sender_id) === Number(user.id);
                   const msgId = msg.id ?? msg.ID ?? `msg-${index}`;
                   const createdRaw = msg.created_at ?? msg.CREATED_AT ?? msg.createdAt;
                   const createdDate = parseCreatedAt(createdRaw);
                   const canDelete = isMe;
                   const sender = msg.sender;
                   const senderLabel = sender?.display_name || sender?.username;
+                  const hasReply = !!msg.reply_to_id;
+                  const senderNameForReply = isMe
+                    ? (user.display_name || user.username)
+                    : (senderLabel || (isGroup ? 'Someone' : (other?.display_name || other?.username || 'Them')));
+
+                  // ── Swipe-to-reply (mobile only) ──
+                  const SWIPE_THRESHOLD = 60;
+                  let touchStartX = 0;
+                  let touchStartY = 0;
+                  let isSwiping = false;
+                  let triggered = false;
+
+                  const onTouchStart = (e) => {
+                    touchStartX = e.touches[0].clientX;
+                    touchStartY = e.touches[0].clientY;
+                    isSwiping = false;
+                    triggered = false;
+                    const el = e.currentTarget;
+                    el.classList.remove('message-bubble--snap-back', 'message-bubble--triggered');
+                  };
+
+                  const onTouchMove = (e) => {
+                    const dx = e.touches[0].clientX - touchStartX;
+                    const dy = e.touches[0].clientY - touchStartY;
+                    // Only swipe right; ignore if mainly vertical
+                    if (!isSwiping && Math.abs(dy) > Math.abs(dx)) return;
+                    if (dx <= 0) return;
+                    isSwiping = true;
+                    // Clamp to 80px max drag
+                    const clamp = Math.min(dx, 80);
+                    const el = e.currentTarget;
+                    el.classList.add('message-bubble--swiping');
+                    el.style.transform = `translateX(${clamp}px)`;
+                    if (clamp >= SWIPE_THRESHOLD && !triggered) {
+                      triggered = true;
+                      el.classList.add('message-bubble--triggered');
+                    }
+                  };
+
+                  const onTouchEnd = (e) => {
+                    const el = e.currentTarget;
+                    el.classList.remove('message-bubble--swiping');
+                    el.classList.add('message-bubble--snap-back');
+                    el.style.transform = '';
+                    if (triggered) {
+                      setReplyingTo({
+                        id: msg.id ?? msg.ID,
+                        content: msg.content,
+                        senderName: senderNameForReply,
+                      });
+                    }
+                    setTimeout(() => {
+                      el.classList.remove('message-bubble--snap-back', 'message-bubble--triggered');
+                    }, 350);
+                  };
+
                   return (
                     <div key={msgId} className={`message-row ${isMe ? 'me' : ''}`}>
-                      <div className="message-bubble">
+                      <div
+                        className="message-bubble"
+                        onTouchStart={onTouchStart}
+                        onTouchMove={onTouchMove}
+                        onTouchEnd={onTouchEnd}
+                      >
                         {isGroup && !isMe && senderLabel && (
                           <p className="message-sender-name">{senderLabel}</p>
+                        )}
+                        {hasReply && (
+                          <div className="reply-quote">
+                            <span className="reply-quote-sender">{msg.reply_to_sender_name || 'Message'}</span>
+                            <span className="reply-quote-content">{msg.reply_to_content || ''}</span>
+                          </div>
                         )}
                         {canDelete && (
                           <button
@@ -1185,6 +1264,19 @@ useEffect(() => {
                             ×
                           </button>
                         )}
+                        <button
+                          type="button"
+                          className="message-reply-btn"
+                          onClick={() => setReplyingTo({
+                            id: msg.id ?? msg.ID,
+                            content: msg.content,
+                            senderName: senderNameForReply,
+                          })}
+                          title="Reply"
+                          aria-label="Reply to message"
+                        >
+                          ↩
+                        </button>
                         {msg.content}
                         <div className="message-time">
                           {createdDate
@@ -1215,6 +1307,22 @@ useEffect(() => {
           </>
         )}
         <form className="chat-input-wrap" onSubmit={handleSend}>
+          {replyingTo && (
+            <div className="reply-preview-bar">
+              <div className="reply-preview-content">
+                <span className="reply-preview-sender">{replyingTo.senderName}</span>
+                <span className="reply-preview-text">{replyingTo.content}</span>
+              </div>
+              <button
+                type="button"
+                className="reply-preview-close"
+                onClick={() => setReplyingTo(null)}
+                aria-label="Cancel reply"
+              >
+                ×
+              </button>
+            </div>
+          )}
           <div className={`chat-input-inner ${!selectedId ? 'chat-input-disabled' : ''}`}>
             <textarea
               ref={textareaRef}

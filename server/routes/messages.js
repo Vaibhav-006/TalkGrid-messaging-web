@@ -36,11 +36,29 @@ function createRouter(io) {
   router.post('/send', async (req, res) => {
     try {
       await ensureMongoConnected();
-      const { conversationId, content } = req.body;
+      const { conversationId, content, replyToId, replyToContent: clientReplyContent, replyToSenderName: clientReplySender } = req.body;
       if (!content?.trim()) return res.status(400).json({ error: 'Content required' });
       const convId = parseInt(conversationId, 10);
       if (!(await isConversationMember(convId, req.user.id))) {
         return res.status(404).json({ error: 'Conversation not found' });
+      }
+
+      const replyId = replyToId ? parseInt(replyToId, 10) : null;
+
+      // Use client-provided snapshot (already decrypted) — fallback to DB lookup
+      let replyToContent = clientReplyContent || null;
+      let replyToSenderName = clientReplySender || null;
+      if (replyId && (!replyToContent || !replyToSenderName)) {
+        const replyMsg = await Message.findOne({ sqlId: replyId }).lean();
+        if (replyMsg) {
+          if (!replyToContent) {
+            replyToContent = replyMsg.content || (replyMsg.ciphertext ? '\ud83d\udd12 Encrypted message' : '');
+          }
+          if (!replyToSenderName) {
+            const replySender = await findUserBySqlId(replyMsg.senderSqlId);
+            replyToSenderName = replySender ? (replySender.displayName || replySender.username) : null;
+          }
+        }
       }
 
       const messageSqlId = await nextMessageId();
@@ -49,6 +67,9 @@ function createRouter(io) {
         conversationSqlId: convId,
         senderSqlId: Number(req.user.id),
         content: content.trim(),
+        replyToId: replyId,
+        replyToContent,
+        replyToSenderName,
       });
 
       const senderDoc = await findUserBySqlId(req.user.id);
@@ -59,6 +80,9 @@ function createRouter(io) {
         content: msg.content,
         created_at: msg.createdAt,
         sender: formatUser(senderDoc),
+        reply_to_id: replyId,
+        reply_to_content: replyToContent,
+        reply_to_sender_name: replyToSenderName,
       };
 
       emitToConversationMembers(io, convId, 'message:new', payload);
@@ -72,11 +96,12 @@ function createRouter(io) {
   router.post('/send-encrypted', async (req, res) => {
     try {
       await ensureMongoConnected();
-      const { conversationId, receiverId, ciphertext, iv } = req.body;
+      const { conversationId, receiverId, ciphertext, iv, replyToId, replyToContent: clientReplyContent, replyToSenderName: clientReplySender } = req.body;
       const ct = typeof ciphertext === 'string' ? ciphertext.trim() : '';
       const ivStr = typeof iv === 'string' ? iv.trim() : '';
       const rid = parseInt(receiverId, 10);
       const convId = conversationId != null ? parseInt(conversationId, 10) : null;
+      const replyId = replyToId ? parseInt(replyToId, 10) : null;
 
       if (!rid || Number.isNaN(rid)) {
         return res.status(400).json({ error: 'Valid receiverId required' });
@@ -85,12 +110,19 @@ function createRouter(io) {
         return res.status(400).json({ error: 'ciphertext and iv are required' });
       }
 
+      // Use client-provided snapshot (already decrypted on client) — no server-side decryption needed
+      const replyToContent = clientReplyContent || null;
+      const replyToSenderName = clientReplySender || null;
+
       const outbound = await saveAndBroadcastEncryptedMessage(io, {
         senderId: Number(req.user.id),
         receiverId: rid,
         ciphertext: ct,
         iv: ivStr,
         conversationId: convId,
+        replyToId: replyId,
+        replyToContent,
+        replyToSenderName,
       });
 
       return res.status(201).json(outbound);

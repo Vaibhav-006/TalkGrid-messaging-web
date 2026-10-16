@@ -10,6 +10,10 @@ const messageSchema = new mongoose.Schema(
     ciphertext: { type: String, default: null },
     iv: { type: String, default: null },
     status: { type: String, enum: ['sent', 'delivered', 'seen'], default: 'sent' },
+    // Reply-to fields (optional)
+    replyToId: { type: Number, default: null },
+    replyToContent: { type: String, default: null },
+    replyToSenderName: { type: String, default: null },
   },
   { timestamps: true }
 );
@@ -34,6 +38,9 @@ function formatMessage(doc, sender = null) {
     status: doc.status || 'sent',
     created_at: doc.createdAt,
     sender,
+    reply_to_id: doc.replyToId ?? null,
+    reply_to_content: doc.replyToContent ?? null,
+    reply_to_sender_name: doc.replyToSenderName ?? null,
   };
 }
 
