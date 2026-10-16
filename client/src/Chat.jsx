@@ -50,6 +50,8 @@ const [selectedStatuses, setSelectedStatuses] = useState(null);
   const [sendError, setSendError] = useState('');
   const [typingUsers, setTypingUsers] = useState({});
   const [replyingTo, setReplyingTo] = useState(null); // { id, content, senderName }
+  const [deleteTarget, setDeleteTarget] = useState(null); // { id, content, isMe, canDeleteForBoth, createdTime }
+  const [deletingMessage, setDeletingMessage] = useState(false);
   const typingTimeoutRef = useRef(null);
   const messagesEndRef = useRef(null);
   const chatMessagesRef = useRef(null);
@@ -332,18 +334,51 @@ useEffect(() => {
     };
   }, [selectedId, loadConversations, isMobile, user.id]);
 
-  const handleDeleteMessage = async (rawId) => {
-    const id = normalizeId(rawId);
-    if (!id) return;
+  const openDeleteModal = useCallback((msg) => {
+    if (!msg) return;
+    const msgId = normalizeId(msg.id ?? msg.ID);
+    if (!msgId) return;
+
+    const isMe = Number(msg.sender_id ?? msg.senderId ?? msg.senderSqlId) === Number(user.id);
+    const createdRaw = msg.created_at ?? msg.CREATED_AT ?? msg.createdAt;
+    const createdTime = createdRaw ? new Date(createdRaw).getTime() : Date.now();
+    const isWithin5Min = Date.now() - createdTime <= 5 * 60 * 1000;
+    const canDeleteForBoth = isMe && isWithin5Min;
+
+    setDeleteTarget({
+      id: msgId,
+      content: msg.content,
+      isMe,
+      canDeleteForBoth,
+      createdTime,
+    });
+  }, [user.id]);
+
+  const confirmDeleteMessage = async (mode) => {
+    if (!deleteTarget) return;
+    const targetId = deleteTarget.id;
+    setDeletingMessage(true);
     try {
-      await api.deleteMessage(id);
-      setMessages((prev) => prev.filter((m) => normalizeId(m.id ?? m.ID) !== id));
+      await api.deleteMessage(targetId, mode);
+      setMessages((prev) => prev.filter((m) => normalizeId(m.id ?? m.ID) !== targetId));
+      setDeleteTarget(null);
       loadConversations();
     } catch (err) {
       console.error(err);
       setListError(err?.message || 'Failed to delete message');
+    } finally {
+      setDeletingMessage(false);
     }
   };
+
+  useEffect(() => {
+    if (!deleteTarget) return;
+    const onKey = (e) => {
+      if (e.key === 'Escape') setDeleteTarget(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [deleteTarget]);
 
   const handleKeyDown = (e) => {
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -565,6 +600,12 @@ useEffect(() => {
           iv: payload.iv,
           encrypted: true,
           created_at: payload.created_at ?? payload.createdAt ?? new Date().toISOString(),
+          reply_to_id: payload.reply_to_id ?? payload.replyToId ?? null,
+          reply_to_content: payload.reply_to_content ?? payload.replyToContent ?? null,
+          reply_to_sender_name: payload.reply_to_sender_name ?? payload.replyToSenderName ?? null,
+          replyToId: payload.reply_to_id ?? payload.replyToId ?? null,
+          replyToContent: payload.reply_to_content ?? payload.replyToContent ?? null,
+          replyToSenderName: payload.reply_to_sender_name ?? payload.replyToSenderName ?? null,
         };
         setMessages((prev) => {
           const id = normalizeId(fixed.id);
@@ -626,6 +667,9 @@ useEffect(() => {
             reply_to_id: replyId,
             reply_to_content: replyContent,
             reply_to_sender_name: replySenderName,
+            replyToId: replyId,
+            replyToContent: replyContent,
+            replyToSenderName: replySenderName,
           }];
         });
         setTimeout(() => messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 50);
@@ -1181,30 +1225,50 @@ useEffect(() => {
                   const canDelete = isMe;
                   const sender = msg.sender;
                   const senderLabel = sender?.display_name || sender?.username;
-                  const hasReply = !!msg.reply_to_id;
+                  const hasReply = !!(msg.reply_to_id || msg.replyToId);
                   const senderNameForReply = isMe
                     ? (user.display_name || user.username)
                     : (senderLabel || (isGroup ? 'Someone' : (other?.display_name || other?.username || 'Them')));
 
-                  // ── Swipe-to-reply (mobile only) ──
+                  // ── Mobile gesture: hold to delete (450ms), swipe-right to reply ──
                   const SWIPE_THRESHOLD = 60;
                   let touchStartX = 0;
                   let touchStartY = 0;
                   let isSwiping = false;
                   let triggered = false;
+                  let holdTimer = null;
+                  let holdTriggered = false;
 
                   const onTouchStart = (e) => {
                     touchStartX = e.touches[0].clientX;
                     touchStartY = e.touches[0].clientY;
                     isSwiping = false;
                     triggered = false;
+                    holdTriggered = false;
                     const el = e.currentTarget;
                     el.classList.remove('message-bubble--snap-back', 'message-bubble--triggered');
+
+                    // 450ms hold triggers delete option on mobile
+                    holdTimer = setTimeout(() => {
+                      if (!isSwiping) {
+                        holdTriggered = true;
+                        if (navigator.vibrate) {
+                          try { navigator.vibrate(40); } catch (_) {}
+                        }
+                        openDeleteModal(msg);
+                      }
+                    }, 450);
                   };
 
                   const onTouchMove = (e) => {
                     const dx = e.touches[0].clientX - touchStartX;
                     const dy = e.touches[0].clientY - touchStartY;
+                    // If moved more than 8px in any direction, cancel hold timer
+                    if (Math.hypot(dx, dy) > 8 && holdTimer) {
+                      clearTimeout(holdTimer);
+                      holdTimer = null;
+                    }
+                    if (holdTriggered) return;
                     // Only swipe right; ignore if mainly vertical
                     if (!isSwiping && Math.abs(dy) > Math.abs(dx)) return;
                     if (dx <= 0) return;
@@ -1221,10 +1285,18 @@ useEffect(() => {
                   };
 
                   const onTouchEnd = (e) => {
+                    if (holdTimer) {
+                      clearTimeout(holdTimer);
+                      holdTimer = null;
+                    }
                     const el = e.currentTarget;
                     el.classList.remove('message-bubble--swiping');
                     el.classList.add('message-bubble--snap-back');
                     el.style.transform = '';
+                    if (holdTriggered) {
+                      holdTriggered = false;
+                      return;
+                    }
                     if (triggered) {
                       setReplyingTo({
                         id: msg.id ?? msg.ID,
@@ -1237,6 +1309,19 @@ useEffect(() => {
                     }, 350);
                   };
 
+                  const onTouchCancel = () => {
+                    if (holdTimer) {
+                      clearTimeout(holdTimer);
+                      holdTimer = null;
+                    }
+                  };
+
+                  const onContextMenu = (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    openDeleteModal(msg);
+                  };
+
                   return (
                     <div key={msgId} className={`message-row ${isMe ? 'me' : ''}`}>
                       <div
@@ -1244,25 +1329,21 @@ useEffect(() => {
                         onTouchStart={onTouchStart}
                         onTouchMove={onTouchMove}
                         onTouchEnd={onTouchEnd}
+                        onTouchCancel={onTouchCancel}
+                        onContextMenu={onContextMenu}
                       >
                         {isGroup && !isMe && senderLabel && (
                           <p className="message-sender-name">{senderLabel}</p>
                         )}
                         {hasReply && (
                           <div className="reply-quote">
-                            <span className="reply-quote-sender">{msg.reply_to_sender_name || 'Message'}</span>
-                            <span className="reply-quote-content">{msg.reply_to_content || ''}</span>
+                            <span className="reply-quote-sender">
+                              {msg.reply_to_sender_name || msg.replyToSenderName || 'Message'}
+                            </span>
+                            <span className="reply-quote-content">
+                              {msg.reply_to_content || msg.replyToContent || ''}
+                            </span>
                           </div>
-                        )}
-                        {canDelete && (
-                          <button
-                            type="button"
-                            className="message-delete-btn"
-                            onClick={() => handleDeleteMessage(msg.id ?? msg.ID)}
-                            title="Delete message (last 5 minutes only)"
-                          >
-                            ×
-                          </button>
                         )}
                         <button
                           type="button"
@@ -1360,6 +1441,71 @@ useEffect(() => {
           </div>
         </form>
       </main>
+
+      {deleteTarget && (
+        <div className="delete-modal-overlay" onClick={() => setDeleteTarget(null)}>
+          <div className="delete-modal-box" onClick={(e) => e.stopPropagation()}>
+            <div className="delete-modal-icon">
+              <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M3 6h18"/>
+                <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/>
+                <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>
+                <line x1="10" y1="11" x2="10" y2="17"/>
+                <line x1="14" y1="11" x2="14" y2="17"/>
+              </svg>
+            </div>
+            <h3 className="delete-modal-title">Delete message?</h3>
+            {deleteTarget.content && (
+              <div className="delete-modal-preview">
+                "{deleteTarget.content.length > 70 ? deleteTarget.content.slice(0, 70) + '…' : deleteTarget.content}"
+              </div>
+            )}
+            <p className="delete-modal-desc">
+              {deleteTarget.canDeleteForBoth
+                ? 'You can delete this message for everyone or only for yourself.'
+                : deleteTarget.isMe
+                ? 'Sent more than 5 minutes ago. You can only delete it for yourself.'
+                : 'This message will be removed from your chat only.'}
+            </p>
+            <div className="delete-modal-actions">
+              {deleteTarget.canDeleteForBoth && (
+                <button
+                  type="button"
+                  className="delete-modal-btn delete-modal-btn--everyone"
+                  onClick={() => confirmDeleteMessage('everyone')}
+                  disabled={deletingMessage}
+                >
+                  <span className="btn-icon">👥</span>
+                  <div className="btn-text">
+                    <span className="btn-label">Delete for both</span>
+                    <span className="btn-sub">Remove for everyone in this chat</span>
+                  </div>
+                </button>
+              )}
+              <button
+                type="button"
+                className="delete-modal-btn delete-modal-btn--me"
+                onClick={() => confirmDeleteMessage('me')}
+                disabled={deletingMessage}
+              >
+                <span className="btn-icon">👤</span>
+                <div className="btn-text">
+                  <span className="btn-label">Delete for me</span>
+                  <span className="btn-sub">Remove only from your view</span>
+                </div>
+              </button>
+              <button
+                type="button"
+                className="delete-modal-btn delete-modal-btn--cancel"
+                onClick={() => setDeleteTarget(null)}
+                disabled={deletingMessage}
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

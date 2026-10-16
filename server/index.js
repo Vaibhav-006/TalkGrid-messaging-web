@@ -96,19 +96,23 @@ io.on('connection', (socket) => {
   registerVoiceHandlers(socket, io);
   registerChatSocketHandlers(io, socket);
 
-  socket.on('message:send', async ({ conversationId, content }) => {
+  socket.on('message:send', async ({ conversationId, content, replyToId, replyToContent, replyToSenderName }) => {
     try {
       if (!content?.trim()) return;
       await ensureMongoConnected();
       const convId = parseInt(conversationId, 10);
       if (!(await isConversationMember(convId, socket.userId))) return;
 
+      const replyId = replyToId ? parseInt(replyToId, 10) : null;
       const messageSqlId = await nextMessageId();
       const msg = await Message.create({
         sqlId: messageSqlId,
         conversationSqlId: convId,
         senderSqlId: uid,
         content: content.trim(),
+        replyToId: replyId,
+        replyToContent: replyToContent || null,
+        replyToSenderName: replyToSenderName || null,
       });
 
       const senderDoc = await findUserBySqlId(uid);
@@ -119,6 +123,12 @@ io.on('connection', (socket) => {
         content: msg.content,
         created_at: msg.createdAt,
         sender: formatUser(senderDoc),
+        reply_to_id: replyId,
+        reply_to_content: replyToContent || null,
+        reply_to_sender_name: replyToSenderName || null,
+        replyToId: replyId,
+        replyToContent: replyToContent || null,
+        replyToSenderName: replyToSenderName || null,
       };
 
       emitToConversationMembers(io, convId, 'message:new', payload);

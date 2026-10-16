@@ -66,6 +66,9 @@ async function saveAndBroadcastEncryptedMessage(io, {
     reply_to_id: replyToId,
     reply_to_content: replyToContent,
     reply_to_sender_name: replyToSenderName,
+    replyToId,
+    replyToContent,
+    replyToSenderName,
   };
 
   if (io) {

@@ -14,6 +14,8 @@ const messageSchema = new mongoose.Schema(
     replyToId: { type: Number, default: null },
     replyToContent: { type: String, default: null },
     replyToSenderName: { type: String, default: null },
+    // Soft delete per-user ("Delete for me")
+    deletedFor: { type: [Number], default: [] },
   },
   { timestamps: true }
 );
@@ -41,6 +43,9 @@ function formatMessage(doc, sender = null) {
     reply_to_id: doc.replyToId ?? null,
     reply_to_content: doc.replyToContent ?? null,
     reply_to_sender_name: doc.replyToSenderName ?? null,
+    replyToId: doc.replyToId ?? null,
+    replyToContent: doc.replyToContent ?? null,
+    replyToSenderName: doc.replyToSenderName ?? null,
   };
 }
 

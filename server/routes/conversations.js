@@ -49,8 +49,10 @@ async function getMembers(conversationId) {
     });
 }
 
-async function getLastMessage(conversationId) {
-  const msg = await Message.findOne({ conversationSqlId: Number(conversationId) })
+async function getLastMessage(conversationId, myId = null) {
+  const query = { conversationSqlId: Number(conversationId) };
+  if (myId) query.deletedFor = { $ne: Number(myId) };
+  const msg = await Message.findOne(query)
     .sort({ createdAt: -1 })
     .lean();
   if (!msg) return null;
@@ -67,7 +69,7 @@ async function buildConversationSummary(conversationId, myId) {
   const conv = await Conversation.findOne({ sqlId: Number(conversationId) }).lean();
   if (!conv) return null;
 
-  const last = await getLastMessage(conversationId);
+  const last = await getLastMessage(conversationId, myId);
   const base = {
     id: conversationId,
     isGroup: !!conv.isGroup,
@@ -93,8 +95,10 @@ async function getConversationById(conversationId, myId) {
   return buildConversationSummary(conversationId, myId);
 }
 
-async function getMessages(conversationId) {
-  const rows = await Message.find({ conversationSqlId: Number(conversationId) })
+async function getMessages(conversationId, myId = null) {
+  const query = { conversationSqlId: Number(conversationId) };
+  if (myId) query.deletedFor = { $ne: Number(myId) };
+  const rows = await Message.find(query)
     .sort({ createdAt: 1 })
     .lean();
 
@@ -366,7 +370,7 @@ function createRouter(io) {
       const id = parseInt(req.params.id, 10);
       const conv = await getConversationById(id, req.user.id);
       if (!conv) return res.status(404).json({ error: 'Conversation not found' });
-      res.json({ ...conv, messages: await getMessages(id) });
+      res.json({ ...conv, messages: await getMessages(id, req.user.id) });
     } catch (err) {
       console.error('GET conversation error:', err);
       res.status(500).json({ error: 'Failed to load conversation' });

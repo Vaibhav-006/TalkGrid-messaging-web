@@ -22,7 +22,11 @@ function createRouter(io) {
       if (!(await isConversationMember(convId, req.user.id))) {
         return res.status(404).json({ error: 'Conversation not found' });
       }
-      const messages = await Message.find({ conversationSqlId: convId }).sort({ createdAt: 1 }).lean();
+      const myId = Number(req.user.id);
+      const messages = await Message.find({
+        conversationSqlId: convId,
+        deletedFor: { $ne: myId },
+      }).sort({ createdAt: 1 }).lean();
       const senderIds = [...new Set(messages.map((m) => m.senderSqlId))];
       const users = await Promise.all(senderIds.map((id) => findUserBySqlId(id)));
       const userMap = new Map(users.filter(Boolean).map((u) => [u.sqlId, formatUser(u)]));
@@ -83,6 +87,9 @@ function createRouter(io) {
         reply_to_id: replyId,
         reply_to_content: replyToContent,
         reply_to_sender_name: replyToSenderName,
+        replyToId: replyId,
+        replyToContent,
+        replyToSenderName,
       };
 
       emitToConversationMembers(io, convId, 'message:new', payload);
@@ -143,18 +150,42 @@ function createRouter(io) {
       }
       const msg = await Message.findOne({ sqlId: id }).lean();
       if (!msg) return res.status(404).json({ error: 'Message not found' });
-      if (msg.senderSqlId !== Number(req.user.id)) {
-        return res.status(403).json({ error: 'You can only delete your own messages' });
+
+      const myId = Number(req.user.id);
+      const isSender = msg.senderSqlId === myId;
+      const rawMode = req.body?.mode || req.query?.mode || 'everyone';
+      const mode = String(rawMode).toLowerCase();
+
+      // ── "Delete for me" (available for sender or receiver anytime) ──
+      if (mode === 'me') {
+        const member = await isConversationMember(msg.conversationSqlId, myId);
+        if (!member && !isSender && msg.receiverSqlId !== myId) {
+          return res.status(403).json({ error: 'Not allowed to delete this message' });
+        }
+        await Message.updateOne({ sqlId: id }, { $addToSet: { deletedFor: myId } });
+        io.to(`user:${myId}`).emit('message:deleted', {
+          id,
+          conversation_id: msg.conversationSqlId,
+          mode: 'me',
+        });
+        return res.status(200).json({ ok: true, mode: 'me' });
+      }
+
+      // ── "Delete for both / everyone" ──
+      if (!isSender) {
+        return res.status(403).json({ error: 'You can only delete your own messages for both' });
       }
       if (msg.createdAt && Date.now() - new Date(msg.createdAt).getTime() > DELETE_WINDOW_MS) {
-        return res.status(403).json({ error: 'Can only delete messages within 5 minutes' });
+        return res.status(403).json({ error: 'Can only delete for both within 5 minutes' });
       }
+
       await Message.deleteOne({ sqlId: id });
       emitToConversationMembers(io, msg.conversationSqlId, 'message:deleted', {
         id,
         conversation_id: msg.conversationSqlId,
+        mode: 'everyone',
       });
-      return res.status(204).end();
+      return res.status(200).json({ ok: true, mode: 'everyone' });
     } catch (err) {
       console.error('DELETE message error:', err);
       return res.status(500).json({ error: 'Failed to delete message' });

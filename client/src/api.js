@@ -139,10 +139,11 @@ export async function sendEncryptedMessage(conversationId, receiverId, ciphertex
   return data;
 }
 
-export async function deleteMessage(id) {
-  const res = await fetch(`${API}/messages/${id}`, {
+export async function deleteMessage(id, mode = 'everyone') {
+  const res = await fetch(`${API}/messages/${id}?mode=${encodeURIComponent(mode)}`, {
     method: 'DELETE',
-    headers: headers(),
+    headers: { ...headers(), 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mode }),
   });
   if (!res.ok) {
     const data = await res.json().catch(() => ({}));
