@@ -20,6 +20,8 @@ export default function Chat({ user, onLogout }) {
   const [conversations, setConversations] = useState([]);
   const [selectedId, setSelectedId] = useState(null);
   const [currentConv, setCurrentConv] = useState(null);
+  const isGroup = !!currentConv?.isGroup;
+  const other = isGroup ? null : currentConv?.otherUser;
   const [messages, setMessages] = useState([]);
   const [users, setUsers] = useState([]);
   const [searchTerm, setSearchTerm] = useState('');
@@ -345,14 +347,21 @@ useEffect(() => {
     const isWithin5Min = Date.now() - createdTime <= 5 * 60 * 1000;
     const canDeleteForBoth = isMe && isWithin5Min;
 
+    const sender = msg.sender;
+    const senderLabel = sender?.display_name || sender?.username;
+    const senderName = isMe
+      ? (user.display_name || user.username)
+      : (senderLabel || (isGroup ? 'Someone' : (other?.display_name || other?.username || 'Them')));
+
     setDeleteTarget({
       id: msgId,
       content: msg.content,
+      senderName,
       isMe,
       canDeleteForBoth,
       createdTime,
     });
-  }, [user.id]);
+  }, [user.id, user.display_name, user.username, isGroup, other]);
 
   const confirmDeleteMessage = async (mode) => {
     if (!deleteTarget) return;
@@ -494,9 +503,6 @@ useEffect(() => {
     setSelectedId(convId);
     if (isMobile) setMobileChatOpen(true);
   };
-
-  const isGroup = !!currentConv?.isGroup;
-  const other = isGroup ? null : currentConv?.otherUser;
 
   const socket = getSocket();
   const {
@@ -1248,25 +1254,27 @@ useEffect(() => {
                     const el = e.currentTarget;
                     el.classList.remove('message-bubble--snap-back', 'message-bubble--triggered');
 
-                    // 450ms hold triggers delete option on mobile
+                    // 550ms hold triggers delete option on mobile ONLY if finger is completely static
                     holdTimer = setTimeout(() => {
-                      if (!isSwiping) {
+                      if (!isSwiping && !triggered) {
                         holdTriggered = true;
                         if (navigator.vibrate) {
                           try { navigator.vibrate(40); } catch (_) {}
                         }
                         openDeleteModal(msg);
                       }
-                    }, 450);
+                    }, 550);
                   };
 
                   const onTouchMove = (e) => {
                     const dx = e.touches[0].clientX - touchStartX;
                     const dy = e.touches[0].clientY - touchStartY;
-                    // If moved more than 8px in any direction, cancel hold timer
-                    if (Math.hypot(dx, dy) > 8 && holdTimer) {
-                      clearTimeout(holdTimer);
-                      holdTimer = null;
+                    // Any movement > 4px in any direction immediately cancels hold-to-delete!
+                    if (Math.abs(dx) > 4 || Math.abs(dy) > 4) {
+                      if (holdTimer) {
+                        clearTimeout(holdTimer);
+                        holdTimer = null;
+                      }
                     }
                     if (holdTriggered) return;
                     // Only swipe right; ignore if mainly vertical
@@ -1319,6 +1327,8 @@ useEffect(() => {
                   const onContextMenu = (e) => {
                     e.preventDefault();
                     e.stopPropagation();
+                    // If user was swiping or hold cancelled, don't trigger context menu
+                    if (isSwiping || triggered) return;
                     openDeleteModal(msg);
                   };
 
@@ -1348,11 +1358,32 @@ useEffect(() => {
                         <button
                           type="button"
                           className="message-reply-btn"
-                          onClick={() => setReplyingTo({
-                            id: msg.id ?? msg.ID,
-                            content: msg.content,
-                            senderName: senderNameForReply,
-                          })}
+                          onTouchStart={(e) => {
+                            e.stopPropagation();
+                            if (holdTimer) {
+                              clearTimeout(holdTimer);
+                              holdTimer = null;
+                            }
+                          }}
+                          onTouchMove={(e) => e.stopPropagation()}
+                          onTouchEnd={(e) => e.stopPropagation()}
+                          onTouchCancel={(e) => e.stopPropagation()}
+                          onContextMenu={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                          }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (holdTimer) {
+                              clearTimeout(holdTimer);
+                              holdTimer = null;
+                            }
+                            setReplyingTo({
+                              id: msg.id ?? msg.ID,
+                              content: msg.content,
+                              senderName: senderNameForReply,
+                            });
+                          }}
                           title="Reply"
                           aria-label="Reply to message"
                         >
@@ -1468,6 +1499,24 @@ useEffect(() => {
                 : 'This message will be removed from your chat only.'}
             </p>
             <div className="delete-modal-actions">
+              <button
+                type="button"
+                className="delete-modal-btn delete-modal-btn--reply"
+                onClick={() => {
+                  setReplyingTo({
+                    id: deleteTarget.id,
+                    content: deleteTarget.content,
+                    senderName: deleteTarget.senderName,
+                  });
+                  setDeleteTarget(null);
+                }}
+              >
+                <span className="btn-icon">↩</span>
+                <div className="btn-text">
+                  <span className="btn-label">Reply to message</span>
+                  <span className="btn-sub">Quote this message in your reply</span>
+                </div>
+              </button>
               {deleteTarget.canDeleteForBoth && (
                 <button
                   type="button"
