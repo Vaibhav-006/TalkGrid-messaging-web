@@ -1,5 +1,4 @@
 const express = require('express');
-const multer = require('multer');
 const {
   Status,
   User,
@@ -7,25 +6,12 @@ const {
   ensureMongoConnected,
 } = require('../mongo');
 const { authMiddleware } = require('../auth');
+const { createUploader, getUploadedFileUrl } = require('../cloudinary');
 
 const router = express.Router();
 router.use(authMiddleware);
 
-const cloudinary = require('cloudinary').v2;
-const { CloudinaryStorage } = require('multer-storage-cloudinary');
-
-cloudinary.config({
-  cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
-  api_key: process.env.CLOUDINARY_API_KEY,
-  api_secret: process.env.CLOUDINARY_API_SECRET,
-});
-
-const storage = new CloudinaryStorage({
-  cloudinary,
-  params: { folder: 'status_uploads', resource_type: 'auto' },
-});
-
-const upload = multer({ storage, limits: { fileSize: 25 * 1024 * 1024 } });
+const upload = createUploader('status_uploads', 25);
 
 function formatStatus(doc, user) {
   if (!doc) return null;
@@ -38,6 +24,7 @@ function formatStatus(doc, user) {
     username: user?.username,
     display_name: user?.displayName ?? null,
     avatar_color: user?.avatarColor ?? '#25D366',
+    avatar_url: user?.avatarUrl ?? null,
   };
 }
 
@@ -46,11 +33,12 @@ router.post('/', upload.single('media'), async (req, res) => {
     await ensureMongoConnected();
     if (!req.file) return res.status(400).json({ error: 'File required' });
     const type = req.file.mimetype.startsWith('video') ? 'video' : 'image';
+    const mediaUrl = getUploadedFileUrl(req, req.file);
     const sqlId = await nextStatusId();
     const status = await Status.create({
       sqlId,
       userSqlId: Number(req.user.id),
-      mediaUrl: req.file.path,
+      mediaUrl,
       type,
     });
     const user = await User.findOne({ sqlId: Number(req.user.id) }).lean();

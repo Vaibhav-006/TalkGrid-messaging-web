@@ -115,7 +115,15 @@ function App() {
     );
   }
 
-  return <Chat user={user} onLogout={handleLogout} />;
+  const handleUserUpdate = (updated) => {
+    setUser((prev) => {
+      const next = { ...prev, ...updated };
+      localStorage.setItem(USER_KEY, JSON.stringify(next));
+      return next;
+    });
+  };
+
+  return <Chat user={user} onLogout={handleLogout} onUserUpdate={handleUserUpdate} />;
 }
 
 export default App;

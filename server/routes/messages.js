@@ -10,10 +10,28 @@ const {
 const { authMiddleware } = require('../auth');
 const { emitToConversationMembers, isConversationMember } = require('../conversationUtils');
 const { saveAndBroadcastEncryptedMessage } = require('../e2eeMessages');
+const { createUploader, getUploadedFileUrl } = require('../cloudinary');
 
 function createRouter(io) {
   const router = express.Router();
   router.use(authMiddleware);
+
+  const chatMediaUpload = createUploader('talkgrid_chat_media', 50);
+
+  router.post('/upload', chatMediaUpload.single('file'), (req, res) => {
+    try {
+      if (!req.file) {
+        return res.status(400).json({ error: 'No media file provided' });
+      }
+      const mediaUrl = getUploadedFileUrl(req, req.file);
+      const mime = (req.file.mimetype || '').toLowerCase();
+      const mediaType = mime.startsWith('video') ? 'video' : 'image';
+      return res.status(200).json({ url: mediaUrl, type: mediaType });
+    } catch (err) {
+      console.error('Chat media upload failed:', err);
+      return res.status(500).json({ error: err.message || 'Media upload failed' });
+    }
+  });
 
   router.get('/conversation/:conversationId', async (req, res) => {
     try {
@@ -40,8 +58,8 @@ function createRouter(io) {
   router.post('/send', async (req, res) => {
     try {
       await ensureMongoConnected();
-      const { conversationId, content, replyToId, replyToContent: clientReplyContent, replyToSenderName: clientReplySender } = req.body;
-      if (!content?.trim()) return res.status(400).json({ error: 'Content required' });
+      const { conversationId, content, replyToId, replyToContent: clientReplyContent, replyToSenderName: clientReplySender, mediaUrl, mediaType } = req.body;
+      if (!content?.trim() && !mediaUrl) return res.status(400).json({ error: 'Content or media required' });
       const convId = parseInt(conversationId, 10);
       if (!(await isConversationMember(convId, req.user.id))) {
         return res.status(404).json({ error: 'Conversation not found' });
@@ -70,7 +88,9 @@ function createRouter(io) {
         sqlId: messageSqlId,
         conversationSqlId: convId,
         senderSqlId: Number(req.user.id),
-        content: content.trim(),
+        content: content ? content.trim() : '',
+        mediaUrl: mediaUrl || null,
+        mediaType: mediaType || null,
         replyToId: replyId,
         replyToContent,
         replyToSenderName,
@@ -82,6 +102,10 @@ function createRouter(io) {
         conversation_id: convId,
         sender_id: msg.senderSqlId,
         content: msg.content,
+        media_url: msg.mediaUrl,
+        media_type: msg.mediaType,
+        mediaUrl: msg.mediaUrl,
+        mediaType: msg.mediaType,
         created_at: msg.createdAt,
         sender: formatUser(senderDoc),
         reply_to_id: replyId,
@@ -103,7 +127,7 @@ function createRouter(io) {
   router.post('/send-encrypted', async (req, res) => {
     try {
       await ensureMongoConnected();
-      const { conversationId, receiverId, ciphertext, iv, replyToId, replyToContent: clientReplyContent, replyToSenderName: clientReplySender } = req.body;
+      const { conversationId, receiverId, ciphertext, iv, replyToId, replyToContent: clientReplyContent, replyToSenderName: clientReplySender, mediaUrl, mediaType } = req.body;
       const ct = typeof ciphertext === 'string' ? ciphertext.trim() : '';
       const ivStr = typeof iv === 'string' ? iv.trim() : '';
       const rid = parseInt(receiverId, 10);
@@ -130,6 +154,8 @@ function createRouter(io) {
         replyToId: replyId,
         replyToContent,
         replyToSenderName,
+        mediaUrl: mediaUrl || null,
+        mediaType: mediaType || null,
       });
 
       return res.status(201).json(outbound);

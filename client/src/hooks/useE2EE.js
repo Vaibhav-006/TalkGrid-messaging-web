@@ -120,6 +120,8 @@ export function useE2EE({ userId, peerId, peerPublicKey }) {
     const replyToId = options.replyToId ?? null;
     const replyToContent = options.replyToContent ?? null;
     const replyToSenderName = options.replyToSenderName ?? null;
+    const mediaUrl = options.mediaUrl ?? null;
+    const mediaType = options.mediaType ?? null;
 
     if (!keysReady || !privateKeyRef.current) {
       throw new Error('Encryption keys not ready');
@@ -141,10 +143,10 @@ export function useE2EE({ userId, peerId, peerPublicKey }) {
     }
 
     const trimmed = plaintext?.trim();
-    if (!trimmed) return null;
+    if (!trimmed && !mediaUrl) return null;
 
     const sharedKey = await getSharedKeyForPeer(receiverId, recipientPublicKey);
-    const { ciphertext, iv } = await encryptMessage(sharedKey, trimmed);
+    const { ciphertext, iv } = await encryptMessage(sharedKey, trimmed || '');
 
     return api.sendEncryptedMessage(
       conversationId != null ? Number(conversationId) : null,
@@ -153,7 +155,9 @@ export function useE2EE({ userId, peerId, peerPublicKey }) {
       iv,
       replyToId,
       replyToContent,
-      replyToSenderName
+      replyToSenderName,
+      mediaUrl,
+      mediaType
     );
   }, [keysReady, peerId, peerPublicKey, getSharedKeyForPeer]);
 

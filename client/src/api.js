@@ -116,11 +116,11 @@ export async function getConversation(id) {
   return data;
 }
 
-export async function sendMessage(conversationId, content, replyToId = null, replyToContent = null, replyToSenderName = null) {
+export async function sendMessage(conversationId, content, replyToId = null, replyToContent = null, replyToSenderName = null, mediaUrl = null, mediaType = null) {
   const res = await fetch(`${API}/messages/send`, {
     method: 'POST',
     headers: headers(),
-    body: JSON.stringify({ conversationId, content, replyToId, replyToContent, replyToSenderName }),
+    body: JSON.stringify({ conversationId, content, replyToId, replyToContent, replyToSenderName, mediaUrl, mediaType }),
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || 'Failed to send message');
@@ -128,14 +128,64 @@ export async function sendMessage(conversationId, content, replyToId = null, rep
 }
 
 /** Send an encrypted direct message (ciphertext + IV already computed client-side). */
-export async function sendEncryptedMessage(conversationId, receiverId, ciphertext, iv, replyToId = null, replyToContent = null, replyToSenderName = null) {
+export async function sendEncryptedMessage(conversationId, receiverId, ciphertext, iv, replyToId = null, replyToContent = null, replyToSenderName = null, mediaUrl = null, mediaType = null) {
   const res = await fetch(`${API}/messages/send-encrypted`, {
     method: 'POST',
     headers: headers(),
-    body: JSON.stringify({ conversationId, receiverId, ciphertext, iv, replyToId, replyToContent, replyToSenderName }),
+    body: JSON.stringify({ conversationId, receiverId, ciphertext, iv, replyToId, replyToContent, replyToSenderName, mediaUrl, mediaType }),
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || 'Failed to send encrypted message');
+  return data;
+}
+
+/** Upload image or video to Cloudinary for in-chat media. */
+export async function uploadChatMedia(file) {
+  const t = getToken();
+  const formData = new FormData();
+  formData.append('file', file);
+  const res = await fetch(`${API}/messages/upload`, {
+    method: 'POST',
+    headers: t ? { Authorization: `Bearer ${t}` } : {},
+    body: formData,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Failed to upload chat media');
+  return data; // { url, type }
+}
+
+/** Upload profile picture (DP) to Cloudinary. */
+export async function uploadAvatar(file) {
+  const t = getToken();
+  const formData = new FormData();
+  formData.append('avatar', file);
+  const res = await fetch(`${API}/users/me/avatar`, {
+    method: 'POST',
+    headers: t ? { Authorization: `Bearer ${t}` } : {},
+    body: formData,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Failed to upload avatar');
+  return data;
+}
+
+/** Update profile info (displayName, bio, avatarColor). */
+export async function updateProfile({ displayName, bio, avatarColor }) {
+  const res = await fetch(`${API}/users/me/profile`, {
+    method: 'PUT',
+    headers: headers(),
+    body: JSON.stringify({ displayName, bio, avatarColor }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Failed to update profile');
+  return data;
+}
+
+/** Fetch another user's public profile (including DP & bio). */
+export async function getUserPublicProfile(userId) {
+  const res = await fetch(`${API}/users/${userId}/public-profile`, { headers: headers() });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Failed to load user profile');
   return data;
 }
 

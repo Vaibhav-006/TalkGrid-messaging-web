@@ -56,8 +56,14 @@ async function getLastMessage(conversationId, myId = null) {
     .sort({ createdAt: -1 })
     .lean();
   if (!msg) return null;
+  let text = msg.ciphertext ? '🔒 Encrypted message' : (msg.content ?? '');
+  if (!text && msg.mediaUrl) {
+    text = msg.mediaType === 'video' ? '🎥 Video' : '📷 Photo';
+  } else if (text && msg.mediaUrl) {
+    text = (msg.mediaType === 'video' ? '🎥 ' : '📷 ') + text;
+  }
   return {
-    content: msg.ciphertext ? '🔒 Encrypted message' : (msg.content ?? ''),
+    content: text,
     created_at: msg.createdAt,
   };
 }

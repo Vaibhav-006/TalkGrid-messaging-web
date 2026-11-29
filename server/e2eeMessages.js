@@ -11,6 +11,8 @@ async function saveAndBroadcastEncryptedMessage(io, {
   replyToId = null,
   replyToContent = null,
   replyToSenderName = null,
+  mediaUrl = null,
+  mediaType = null,
 }) {
   const sid = Number(senderId);
   const rid = Number(receiverId);
@@ -44,6 +46,8 @@ async function saveAndBroadcastEncryptedMessage(io, {
       content: ENCRYPTED_PREVIEW,
       ciphertext,
       iv,
+      mediaUrl: mediaUrl || null,
+      mediaType: mediaType || null,
       replyToId,
       replyToContent,
       replyToSenderName,
@@ -61,6 +65,10 @@ async function saveAndBroadcastEncryptedMessage(io, {
     ciphertext,
     iv,
     encrypted: true,
+    media_url: mediaUrl || null,
+    media_type: mediaType || null,
+    mediaUrl: mediaUrl || null,
+    mediaType: mediaType || null,
     createdAt,
     created_at: createdAt,
     reply_to_id: replyToId,

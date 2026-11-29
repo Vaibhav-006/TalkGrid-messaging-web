@@ -1,6 +1,7 @@
 require('dotenv').config({ path: require('path').join(__dirname, '.env') });
 
 const http = require('http');
+const path = require('path');
 const express = require('express');
 const { Server } = require('socket.io');
 const cors = require('cors');
@@ -42,6 +43,7 @@ const io = new Server(server, {
 
 app.use(cors({ origin: (origin, cb) => cb(null, true), credentials: true }));
 app.use(express.json());
+app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
 
 app.get('/', (req, res) => {
   res.type('html').send(`<!DOCTYPE html>
@@ -96,9 +98,9 @@ io.on('connection', (socket) => {
   registerVoiceHandlers(socket, io);
   registerChatSocketHandlers(io, socket);
 
-  socket.on('message:send', async ({ conversationId, content, replyToId, replyToContent, replyToSenderName }) => {
+  socket.on('message:send', async ({ conversationId, content, mediaUrl, mediaType, replyToId, replyToContent, replyToSenderName }) => {
     try {
-      if (!content?.trim()) return;
+      if (!content?.trim() && !mediaUrl) return;
       await ensureMongoConnected();
       const convId = parseInt(conversationId, 10);
       if (!(await isConversationMember(convId, socket.userId))) return;
@@ -109,7 +111,9 @@ io.on('connection', (socket) => {
         sqlId: messageSqlId,
         conversationSqlId: convId,
         senderSqlId: uid,
-        content: content.trim(),
+        content: content ? content.trim() : '',
+        mediaUrl: mediaUrl || null,
+        mediaType: mediaType || null,
         replyToId: replyId,
         replyToContent: replyToContent || null,
         replyToSenderName: replyToSenderName || null,
@@ -121,6 +125,10 @@ io.on('connection', (socket) => {
         conversation_id: convId,
         sender_id: msg.senderSqlId,
         content: msg.content,
+        media_url: msg.mediaUrl,
+        media_type: msg.mediaType,
+        mediaUrl: msg.mediaUrl,
+        mediaType: msg.mediaType,
         created_at: msg.createdAt,
         sender: formatUser(senderDoc),
         reply_to_id: replyId,
@@ -142,7 +150,7 @@ io.on('connection', (socket) => {
       const convId = parseInt(conversationId, 10);
       if (!(await isConversationMember(convId, socket.userId))) return;
       emitToConversationMembers(io, convId, 'typing:start', { conversationId: convId, userId: uid });
-    } catch (err) {}
+    } catch (err) { }
   });
 
   socket.on('typing:stop', async ({ conversationId }) => {
@@ -150,7 +158,7 @@ io.on('connection', (socket) => {
       const convId = parseInt(conversationId, 10);
       if (!(await isConversationMember(convId, socket.userId))) return;
       emitToConversationMembers(io, convId, 'typing:stop', { conversationId: convId, userId: uid });
-    } catch (err) {}
+    } catch (err) { }
   });
 
   socket.on('disconnect', () => {

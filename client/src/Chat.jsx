@@ -16,7 +16,7 @@ function convTitle(conv) {
   return u?.display_name || u?.username || '';
 }
 
-export default function Chat({ user, onLogout }) {
+export default function Chat({ user, onLogout, onUserUpdate }) {
   const [conversations, setConversations] = useState([]);
   const [selectedId, setSelectedId] = useState(null);
   const [currentConv, setCurrentConv] = useState(null);
@@ -45,8 +45,8 @@ export default function Chat({ user, onLogout }) {
   const [showChatMenu, setShowChatMenu] = useState(false);
   const [deletingChat, setDeletingChat] = useState(false);
   const [chatActionError, setChatActionError] = useState('');
-const [statuses, setStatuses] = useState([]);
-const [selectedStatuses, setSelectedStatuses] = useState(null);
+  const [statuses, setStatuses] = useState([]);
+  const [selectedStatuses, setSelectedStatuses] = useState(null);
   const [peerPublicKey, setPeerPublicKey] = useState(null);
   const [peerKeyError, setPeerKeyError] = useState('');
   const [sendError, setSendError] = useState('');
@@ -60,10 +60,98 @@ const [selectedStatuses, setSelectedStatuses] = useState(null);
   const textareaRef = useRef(null);
   const chatMenuRef = useRef(null);
 
+  // In-chat Media sending states
+  const mediaInputRef = useRef(null);
+  const [selectedMediaFile, setSelectedMediaFile] = useState(null);
+  const [mediaPreviewUrl, setMediaPreviewUrl] = useState(null);
+  const [uploadingMedia, setUploadingMedia] = useState(false);
+  const [lightboxMedia, setLightboxMedia] = useState(null);
+
+  // User Profile & DP states
+  const avatarInputRef = useRef(null);
+  const [showProfileModal, setShowProfileModal] = useState(false);
+  const [profileDisplayName, setProfileDisplayName] = useState(user.display_name || user.displayName || user.username || '');
+  const [profileBio, setProfileBio] = useState(user.bio || '');
+  const [profileAvatarUrl, setProfileAvatarUrl] = useState(user.avatar_url || user.avatarUrl || '');
+  const [uploadingAvatar, setUploadingAvatar] = useState(false);
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [profileStatusMsg, setProfileStatusMsg] = useState('');
+  const [selectedUserProfile, setSelectedUserProfile] = useState(null);
+
   const isUserOnline = useCallback((userId) => {
     if (userId == null || userId === '') return false;
     return onlineIds.has(String(Number(userId)));
   }, [onlineIds]);
+
+  useEffect(() => {
+    setProfileDisplayName(user.display_name || user.displayName || user.username || '');
+    setProfileBio(user.bio || '');
+    setProfileAvatarUrl(user.avatar_url || user.avatarUrl || '');
+  }, [user]);
+
+  const handleMediaSelect = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 50 * 1024 * 1024) {
+      alert('File too large (max 50MB)');
+      return;
+    }
+    setSelectedMediaFile(file);
+    const url = URL.createObjectURL(file);
+    setMediaPreviewUrl(url);
+    if (e.target) e.target.value = '';
+  };
+
+  const clearSelectedMedia = () => {
+    if (mediaPreviewUrl) {
+      URL.revokeObjectURL(mediaPreviewUrl);
+    }
+    setSelectedMediaFile(null);
+    setMediaPreviewUrl(null);
+  };
+
+  const handleAvatarSelect = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 10 * 1024 * 1024) {
+      alert('Image too large (max 10MB)');
+      return;
+    }
+    setUploadingAvatar(true);
+    setProfileStatusMsg('');
+    try {
+      const updated = await api.uploadAvatar(file);
+      setProfileAvatarUrl(updated.avatar_url || updated.avatarUrl);
+      if (onUserUpdate) onUserUpdate(updated);
+      setProfileStatusMsg('Profile picture updated!');
+    } catch (err) {
+      console.error('Avatar upload failed:', err);
+      setProfileStatusMsg(err.message || 'Avatar upload failed');
+    } finally {
+      setUploadingAvatar(false);
+      if (e.target) e.target.value = '';
+    }
+  };
+
+  const handleSaveProfile = async (e) => {
+    if (e) e.preventDefault();
+    setSavingProfile(true);
+    setProfileStatusMsg('');
+    try {
+      const updated = await api.updateProfile({
+        displayName: profileDisplayName,
+        bio: profileBio,
+      });
+      if (onUserUpdate) onUserUpdate(updated);
+      setProfileStatusMsg('Profile saved successfully!');
+      setTimeout(() => setShowProfileModal(false), 700);
+    } catch (err) {
+      console.error('Save profile failed:', err);
+      setProfileStatusMsg(err.message || 'Failed to save profile');
+    } finally {
+      setSavingProfile(false);
+    }
+  };
 
   useEffect(() => {
     const mq = window.matchMedia('(max-width: 767px)');
@@ -605,6 +693,10 @@ useEffect(() => {
           ciphertext: payload.ciphertext,
           iv: payload.iv,
           encrypted: true,
+          media_url: payload.media_url ?? payload.mediaUrl ?? null,
+          media_type: payload.media_type ?? payload.mediaType ?? null,
+          mediaUrl: payload.media_url ?? payload.mediaUrl ?? null,
+          mediaType: payload.media_type ?? payload.mediaType ?? null,
           created_at: payload.created_at ?? payload.createdAt ?? new Date().toISOString(),
           reply_to_id: payload.reply_to_id ?? payload.replyToId ?? null,
           reply_to_content: payload.reply_to_content ?? payload.replyToContent ?? null,
@@ -631,7 +723,7 @@ useEffect(() => {
   const handleSend = async (e) => {
     if (e) e.preventDefault();
     const content = inputValue.trim();
-    if (!content || !selectedId) return;
+    if ((!content && !selectedMediaFile) || !selectedId) return;
     setInputValue('');
     setSendError('');
     const replyId = replyingTo?.id ?? null;
@@ -639,6 +731,9 @@ useEffect(() => {
     const replySenderName = replyingTo?.senderName ?? null;
     setReplyingTo(null);
     if (textareaRef.current) textareaRef.current.style.height = 'auto';
+
+    const fileToUpload = selectedMediaFile;
+    clearSelectedMedia();
 
     const sock = getSocket();
     if (sock && selectedId) {
@@ -649,6 +744,16 @@ useEffect(() => {
     const useE2EEPath = !isGroup && isDirectE2EEReady;
 
     try {
+      let uploadedMedia = null;
+      if (fileToUpload) {
+        setUploadingMedia(true);
+        uploadedMedia = await api.uploadChatMedia(fileToUpload);
+        setUploadingMedia(false);
+      }
+
+      const mediaUrl = uploadedMedia?.url || null;
+      const mediaType = uploadedMedia?.type || null;
+
       if (useE2EEPath) {
         const sent = await sendEncryptedMessage(content, {
           conversationId: selectedId,
@@ -657,6 +762,8 @@ useEffect(() => {
           replyToId: replyId,
           replyToContent: replyContent,
           replyToSenderName: replySenderName,
+          mediaUrl,
+          mediaType,
         });
         setMessages((prev) => {
           const id = normalizeId(sent?.id);
@@ -666,6 +773,10 @@ useEffect(() => {
             sender_id: user.id,
             receiver_id: other.id,
             content,
+            media_url: mediaUrl,
+            media_type: mediaType,
+            mediaUrl,
+            mediaType,
             ciphertext: sent.ciphertext,
             iv: sent.iv,
             encrypted: true,
@@ -688,11 +799,12 @@ useEffect(() => {
           setInputValue(content);
           return;
         }
-        await api.sendMessage(selectedId, content, replyId, replyContent, replySenderName);
+        await api.sendMessage(selectedId, content, replyId, replyContent, replySenderName, mediaUrl, mediaType);
         setTimeout(() => messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 50);
       }
     } catch (err) {
       console.error(err);
+      setUploadingMedia(false);
       setSendError(err?.message || 'Failed to send message');
       setInputValue(content);
     }
@@ -869,7 +981,19 @@ useEffect(() => {
             </div>
           </div>
           <div className="sidebar-header-actions">
-            <div className="user-pill">
+            <div
+              className="user-pill user-pill--clickable"
+              onClick={() => {
+                setProfileDisplayName(user.display_name || user.displayName || user.username || '');
+                setProfileBio(user.bio || '');
+                setProfileAvatarUrl(user.avatar_url || user.avatarUrl || '');
+                setProfileStatusMsg('');
+                setShowProfileModal(true);
+              }}
+              title="Click to edit profile & DP"
+              role="button"
+              tabIndex={0}
+            >
               <Avatar user={user} size={28} presence={!!socket?.connected} />
               <span className="user-pill-name">{user.display_name || user.username}</span>
             </div>
@@ -1060,9 +1184,21 @@ useEffect(() => {
               {isGroup ? (
                 <GroupAvatar name={currentConv?.name} size={42} />
               ) : (
-                <Avatar user={other} size={42} presence={isUserOnline(other?.id)} />
+                <div
+                  className="chat-header-avatar-clickable"
+                  onClick={() => other && setSelectedUserProfile(other)}
+                  title="View profile & DP"
+                  style={{ cursor: 'pointer' }}
+                >
+                  <Avatar user={other} size={42} presence={isUserOnline(other?.id)} />
+                </div>
               )}
-              <div className="chat-header-main">
+              <div
+                className="chat-header-main"
+                onClick={() => !isGroup && other && setSelectedUserProfile(other)}
+                style={{ cursor: !isGroup ? 'pointer' : 'default' }}
+                title={!isGroup ? 'View user profile & bio' : undefined}
+              >
                 <h2 className="name">{convTitle(currentConv)}</h2>
                 <p className={`chat-header-presence ${!isGroup && isUserOnline(other?.id) ? 'chat-header-presence--online' : ''}`}>
                   {isTyping ? (
@@ -1389,7 +1525,40 @@ useEffect(() => {
                         >
                           ↩
                         </button>
-                        {msg.content}
+                        {(() => {
+                          const mediaUrl = msg.media_url || msg.mediaUrl;
+                          if (!mediaUrl) return null;
+                          const isVideo = (msg.media_type || msg.mediaType) === 'video' || /\.(mp4|webm|mov|ogg)($|\?)/i.test(mediaUrl);
+                          return (
+                            <div className="message-media-attachment">
+                              {isVideo ? (
+                                <video
+                                  src={mediaUrl}
+                                  controls
+                                  className="message-video-player"
+                                  preload="metadata"
+                                />
+                              ) : (
+                                <img
+                                  src={mediaUrl}
+                                  alt="Shared media"
+                                  className="message-image-preview"
+                                  loading="lazy"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setLightboxMedia({ url: mediaUrl, type: 'image' });
+                                  }}
+                                />
+                              )}
+                            </div>
+                          );
+                        })()}
+                        {msg.content && msg.content !== '🔒 Encrypted message' && (
+                          <div className="message-text-content">{msg.content}</div>
+                        )}
+                        {msg.content === '🔒 Encrypted message' && !msg.media_url && !msg.mediaUrl && (
+                          <div className="message-text-content">{msg.content}</div>
+                        )}
                         <div className="message-time">
                           {createdDate
                             ? createdDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
@@ -1419,6 +1588,34 @@ useEffect(() => {
           </>
         )}
         <form className="chat-input-wrap" onSubmit={handleSend}>
+          {mediaPreviewUrl && (
+            <div className="chat-media-preview-bar">
+              <div className="chat-media-preview-thumb">
+                {selectedMediaFile?.type?.startsWith('video') ? (
+                  <video src={mediaPreviewUrl} className="preview-media-element" />
+                ) : (
+                  <img src={mediaPreviewUrl} alt="Preview" className="preview-media-element" />
+                )}
+                <span className="preview-media-badge">
+                  {selectedMediaFile?.type?.startsWith('video') ? '🎥 Video' : '📷 Photo'}
+                </span>
+              </div>
+              <div className="chat-media-preview-info">
+                <span className="chat-media-filename">{selectedMediaFile?.name}</span>
+                <span className="chat-media-filesize">
+                  {selectedMediaFile?.size ? `${(selectedMediaFile.size / (1024 * 1024)).toFixed(1)} MB` : ''}
+                </span>
+              </div>
+              <button
+                type="button"
+                className="reply-preview-close"
+                onClick={clearSelectedMedia}
+                aria-label="Remove media"
+              >
+                ×
+              </button>
+            </div>
+          )}
           {replyingTo && (
             <div className="reply-preview-bar">
               <div className="reply-preview-content">
@@ -1436,6 +1633,24 @@ useEffect(() => {
             </div>
           )}
           <div className={`chat-input-inner ${!selectedId ? 'chat-input-disabled' : ''}`}>
+            <input
+              type="file"
+              ref={mediaInputRef}
+              accept="image/*,video/*"
+              style={{ display: 'none' }}
+              onChange={handleMediaSelect}
+            />
+            <button
+              type="button"
+              className="attach-btn"
+              title="Attach photo or video"
+              disabled={!selectedId || uploadingMedia}
+              onClick={() => mediaInputRef.current?.click()}
+            >
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/>
+              </svg>
+            </button>
             <textarea
               ref={textareaRef}
               value={inputValue}
@@ -1456,18 +1671,27 @@ useEffect(() => {
               }}
               placeholder={
                 selectedId
-                  ? (!isGroup && isDirectE2EEReady ? 'Type an encrypted message' : 'Type a message')
+                  ? (selectedMediaFile ? 'Add a caption (optional)...' : (!isGroup && isDirectE2EEReady ? 'Type an encrypted message' : 'Type a message'))
                   : 'Select a conversation to start messaging'
               }
               rows={1}
-              disabled={!selectedId}
+              disabled={!selectedId || uploadingMedia}
               onKeyDown={handleKeyDown}
               enterKeyHint="send"
               autoComplete="off"
               autoCorrect="on"
             />
-            <button type="submit" className="send-btn" aria-label="Send" disabled={!selectedId || !inputValue.trim()}>
-              <svg viewBox="0 0 24 24" fill="currentColor"><path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z" /></svg>
+            <button
+              type="submit"
+              className="send-btn"
+              aria-label="Send"
+              disabled={!selectedId || (!inputValue.trim() && !selectedMediaFile) || uploadingMedia}
+            >
+              {uploadingMedia ? (
+                <span className="send-btn-spinner" />
+              ) : (
+                <svg viewBox="0 0 24 24" fill="currentColor"><path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z" /></svg>
+              )}
             </button>
           </div>
         </form>
@@ -1551,6 +1775,203 @@ useEffect(() => {
               >
                 Cancel
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Edit My Profile Modal */}
+      {showProfileModal && (
+        <div className="profile-modal-overlay" onClick={() => setShowProfileModal(false)}>
+          <div className="profile-modal-box" onClick={(e) => e.stopPropagation()}>
+            <div className="profile-modal-header">
+              <h3>Profile &amp; Status</h3>
+              <button
+                type="button"
+                className="profile-modal-close"
+                onClick={() => setShowProfileModal(false)}
+                aria-label="Close"
+              >
+                ×
+              </button>
+            </div>
+
+            <div className="profile-avatar-section">
+              <input
+                type="file"
+                ref={avatarInputRef}
+                accept="image/*"
+                style={{ display: 'none' }}
+                onChange={handleAvatarSelect}
+              />
+              <div
+                className="profile-avatar-wrapper"
+                onClick={() => !uploadingAvatar && avatarInputRef.current?.click()}
+                title="Change profile picture"
+              >
+                <Avatar
+                  user={{
+                    ...user,
+                    avatar_url: profileAvatarUrl,
+                    avatarUrl: profileAvatarUrl,
+                    display_name: profileDisplayName,
+                  }}
+                  size={96}
+                />
+                <div className="profile-avatar-overlay">
+                  {uploadingAvatar ? (
+                    <span className="send-btn-spinner" />
+                  ) : (
+                    <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" strokeWidth="2">
+                      <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/>
+                      <circle cx="12" cy="13" r="4"/>
+                    </svg>
+                  )}
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn-secondary btn-sm change-dp-btn"
+                disabled={uploadingAvatar}
+                onClick={() => avatarInputRef.current?.click()}
+              >
+                {uploadingAvatar ? 'Uploading to Cloudinary...' : 'Change Profile Picture'}
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveProfile} className="profile-form">
+              <div className="profile-form-group">
+                <label htmlFor="profile-username">Username</label>
+                <input
+                  id="profile-username"
+                  type="text"
+                  value={user.username}
+                  disabled
+                  className="profile-input profile-input--disabled"
+                />
+              </div>
+
+              <div className="profile-form-group">
+                <label htmlFor="profile-displayname">Display Name</label>
+                <input
+                  id="profile-displayname"
+                  type="text"
+                  value={profileDisplayName}
+                  onChange={(e) => setProfileDisplayName(e.target.value)}
+                  placeholder="Your display name"
+                  maxLength={50}
+                  className="profile-input"
+                />
+              </div>
+
+              <div className="profile-form-group">
+                <div className="profile-label-row">
+                  <label htmlFor="profile-bio">Bio / About</label>
+                  <span className="profile-char-count">{profileBio.length}/160</span>
+                </div>
+                <textarea
+                  id="profile-bio"
+                  value={profileBio}
+                  onChange={(e) => setProfileBio(e.target.value)}
+                  placeholder="Hey there! I am using TalkGrid."
+                  rows={3}
+                  maxLength={160}
+                  className="profile-textarea"
+                />
+              </div>
+
+              {profileStatusMsg && (
+                <p className={`profile-status-msg ${profileStatusMsg.includes('failed') ? 'error' : 'success'}`}>
+                  {profileStatusMsg}
+                </p>
+              )}
+
+              <div className="profile-modal-actions">
+                <button
+                  type="button"
+                  className="btn-ghost btn-sm"
+                  onClick={() => setShowProfileModal(false)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="btn-primary btn-sm"
+                  disabled={savingProfile || uploadingAvatar}
+                >
+                  {savingProfile ? 'Saving...' : 'Save Profile'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* View User Profile Modal */}
+      {selectedUserProfile && (
+        <div className="profile-modal-overlay" onClick={() => setSelectedUserProfile(null)}>
+          <div className="profile-modal-box user-view-box" onClick={(e) => e.stopPropagation()}>
+            <button
+              type="button"
+              className="profile-modal-close"
+              onClick={() => setSelectedUserProfile(null)}
+              aria-label="Close"
+            >
+              ×
+            </button>
+            <div className="user-view-header">
+              <Avatar user={selectedUserProfile} size={100} presence={isUserOnline(selectedUserProfile.id)} />
+              <h3 className="user-view-name">
+                {selectedUserProfile.display_name || selectedUserProfile.displayName || selectedUserProfile.username}
+              </h3>
+              <span className="user-view-username">@{selectedUserProfile.username}</span>
+            </div>
+
+            <div className="user-view-body">
+              <div className="user-view-section">
+                <span className="user-view-label">About / Bio</span>
+                <p className="user-view-bio">
+                  {selectedUserProfile.bio?.trim() ? selectedUserProfile.bio : 'Hey there! I am using TalkGrid.'}
+                </p>
+              </div>
+              <div className="user-view-section">
+                <span className="user-view-label">Status</span>
+                <span className={`user-view-presence ${isUserOnline(selectedUserProfile.id) ? 'online' : 'offline'}`}>
+                  {isUserOnline(selectedUserProfile.id) ? '● Online' : '○ Offline'}
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Fullscreen Media Lightbox */}
+      {lightboxMedia && (
+        <div className="lightbox-overlay" onClick={() => setLightboxMedia(null)}>
+          <div className="lightbox-content" onClick={(e) => e.stopPropagation()}>
+            <button
+              type="button"
+              className="lightbox-close-btn"
+              onClick={() => setLightboxMedia(null)}
+              aria-label="Close viewer"
+            >
+              ×
+            </button>
+            {lightboxMedia.type === 'video' ? (
+              <video src={lightboxMedia.url} controls autoPlay className="lightbox-video" />
+            ) : (
+              <img src={lightboxMedia.url} alt="Full view" className="lightbox-image" />
+            )}
+            <div className="lightbox-toolbar">
+              <a
+                href={lightboxMedia.url}
+                target="_blank"
+                rel="noreferrer"
+                download
+                className="lightbox-download-link"
+              >
+                Open Full Resolution ↗
+              </a>
             </div>
           </div>
         </div>

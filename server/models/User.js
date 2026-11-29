@@ -7,6 +7,8 @@ const userSchema = new mongoose.Schema(
     password: { type: String, required: true },
     displayName: { type: String },
     avatarColor: { type: String, default: '#25D366' },
+    avatarUrl: { type: String, default: null },
+    bio: { type: String, default: '' },
     publicKey: { type: String, default: null },
     encryptedPrivateKeyBackup: { type: String, default: null },
     encryptedPrivateKeyIV: { type: String, default: null },
@@ -25,6 +27,9 @@ function formatUser(doc) {
     username: doc.username,
     display_name: doc.displayName ?? null,
     avatar_color: doc.avatarColor ?? '#25D366',
+    avatar_url: doc.avatarUrl ?? null,
+    avatarUrl: doc.avatarUrl ?? null,
+    bio: doc.bio ?? '',
   };
 }
 
