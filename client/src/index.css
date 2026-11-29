@@ -5113,3 +5113,286 @@ a {
     grid-template-columns: 1fr;
   }
 }
+
+/* ========================================================================
+   CAMERA PHOTO CAPTURE MODAL
+   ======================================================================== */
+
+.camera-modal-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(20, 14, 26, 0.78);
+  backdrop-filter: blur(8px);
+  z-index: 1500;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  animation: modalFadeIn 0.2s ease;
+}
+
+.camera-modal-box {
+  width: 100%;
+  max-width: 480px;
+  background: #fcf9f4;
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: 22px;
+  padding: 18px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.camera-modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.camera-modal-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 700;
+  font-size: 1rem;
+  color: var(--text);
+}
+
+.camera-modal-title svg {
+  color: var(--orbit-coral-deep);
+}
+
+.camera-viewport {
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  background: #140f1a;
+  border-radius: 16px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+}
+
+.camera-live-video,
+.camera-captured-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.camera-live-video.mirrored {
+  transform: scaleX(-1);
+}
+
+.camera-error-state {
+  padding: 24px;
+  text-align: center;
+  color: #f7f4fa;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+
+.camera-error-state p {
+  margin: 0;
+  font-size: 0.85rem;
+  color: rgba(247, 244, 250, 0.78);
+  line-height: 1.45;
+}
+
+.camera-live-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 12px;
+}
+
+.camera-flip-btn {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  border: 1px solid var(--border-strong);
+  background: #fff;
+  color: var(--text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.15s, border-color 0.15s;
+}
+
+.camera-flip-btn:hover {
+  background: var(--input-bg);
+  border-color: var(--orbit-coral);
+}
+
+.camera-shutter-btn {
+  width: 62px;
+  height: 62px;
+  border-radius: 50%;
+  border: 3px solid var(--orbit-coral-deep);
+  background: #fff;
+  padding: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.1s ease;
+}
+
+.camera-shutter-btn:hover {
+  transform: scale(1.05);
+}
+
+.camera-shutter-btn:active {
+  transform: scale(0.95);
+}
+
+.camera-shutter-inner {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  background: var(--orbit-coral-deep);
+  display: block;
+}
+
+.camera-post-capture {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.camera-caption-input {
+  width: 100%;
+  height: 42px;
+  padding: 0 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border-strong);
+  background: #fff;
+  color: var(--text);
+  font-size: 0.88rem;
+  outline: none;
+}
+
+.camera-caption-input:focus {
+  border-color: var(--orbit-coral);
+  box-shadow: 0 0 0 3px var(--accent-glow);
+}
+
+.camera-actions-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.camera-secondary-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  border-radius: 11px;
+  border: 1px solid var(--border-strong);
+  background: #fff;
+  color: var(--text);
+  font-size: 0.85rem;
+  font-weight: 600;
+  transition: background 0.15s;
+}
+
+.camera-secondary-btn:hover:not(:disabled) {
+  background: var(--input-bg);
+}
+
+/* ========================================================================
+   VOICE MESSAGE RECORDER & AUDIO PLAYER
+   ======================================================================== */
+
+.orbit-voice-recorder-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 6px;
+  flex-wrap: wrap;
+}
+
+.orbit-voice-rec-info {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.orbit-voice-rec-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #ef4444;
+  display: inline-block;
+  animation: voiceRecPulse 1.1s infinite ease-in-out;
+}
+
+@keyframes voiceRecPulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.4; transform: scale(1.2); }
+}
+
+.orbit-voice-rec-label {
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.orbit-voice-rec-timer {
+  font-size: 0.85rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--orbit-coral-deep);
+  background: rgba(238, 96, 73, 0.12);
+  padding: 2px 9px;
+  border-radius: 999px;
+}
+
+.orbit-voice-rec-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.orbit-voice-cancel-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 7px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: #fff;
+  color: var(--text-muted);
+  font-size: 0.82rem;
+  font-weight: 600;
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
+}
+
+.orbit-voice-cancel-btn:hover {
+  background: #fef2f2;
+  color: #dc2626;
+  border-color: #fecaca;
+}
+
+.message-media-attachment--audio {
+  margin: 0;
+  max-width: 100%;
+}
+
+.message-audio-player {
+  width: 240px;
+  max-width: 100%;
+  height: 38px;
+  display: block;
+  border-radius: 999px;
+  outline: none;
+}

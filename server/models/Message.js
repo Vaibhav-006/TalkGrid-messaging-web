@@ -8,7 +8,7 @@ const messageSchema = new mongoose.Schema(
     receiverSqlId: { type: Number, default: null, index: true },
     content: { type: String, default: null },
     mediaUrl: { type: String, default: null },
-    mediaType: { type: String, enum: ['image', 'video', null], default: null },
+    mediaType: { type: String, enum: ['image', 'video', 'audio', null], default: null },
     ciphertext: { type: String, default: null },
     iv: { type: String, default: null },
     status: { type: String, enum: ['sent', 'delivered', 'seen'], default: 'sent' },

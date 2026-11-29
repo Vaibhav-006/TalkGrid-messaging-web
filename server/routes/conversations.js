@@ -58,9 +58,10 @@ async function getLastMessage(conversationId, myId = null) {
   if (!msg) return null;
   let text = msg.ciphertext ? '🔒 Encrypted message' : (msg.content ?? '');
   if (!text && msg.mediaUrl) {
-    text = msg.mediaType === 'video' ? '🎥 Video' : '📷 Photo';
+    text = msg.mediaType === 'video' ? '🎥 Video' : msg.mediaType === 'audio' ? '🎤 Voice message' : '📷 Photo';
   } else if (text && msg.mediaUrl) {
-    text = (msg.mediaType === 'video' ? '🎥 ' : '📷 ') + text;
+    const icon = msg.mediaType === 'video' ? '🎥 ' : msg.mediaType === 'audio' ? '🎤 ' : '📷 ';
+    text = icon + text;
   }
   return {
     content: text,

@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import {
   ArrowLeft,
   ArrowUp,
+  Camera,
   Check,
   CheckCheck,
   CircleDot,
@@ -11,14 +12,18 @@ import {
   LockKeyhole,
   LogOut,
   MessageCircle,
+  Mic,
   PanelRight,
   Phone,
   Plus,
   Reply,
+  RotateCcw,
   Search,
   Settings,
   Sparkles,
   SquarePen,
+  SwitchCamera,
+  Trash2,
   Users,
   Video as VideoIcon,
   X,
@@ -111,6 +116,27 @@ export default function Chat({ user, onLogout, onUserUpdate }) {
   const [uploadingMedia, setUploadingMedia] = useState(false);
   const [lightboxMedia, setLightboxMedia] = useState(null);
 
+  // Camera capture states
+  const cameraVideoRef = useRef(null);
+  const cameraStreamRef = useRef(null);
+  const [showCameraModal, setShowCameraModal] = useState(false);
+  const [cameraError, setCameraError] = useState('');
+  const [cameraFacing, setCameraFacing] = useState('environment');
+  const [capturedPhotoUrl, setCapturedPhotoUrl] = useState(null);
+  const [capturedPhotoFile, setCapturedPhotoFile] = useState(null);
+  const [cameraCaption, setCameraCaption] = useState('');
+  const [sendingCapturedPhoto, setSendingCapturedPhoto] = useState(false);
+
+  // Voice message recording states
+  const mediaRecorderRef = useRef(null);
+  const voiceChunksRef = useRef([]);
+  const voiceStreamRef = useRef(null);
+  const voiceTimerRef = useRef(null);
+  const voiceCancelledRef = useRef(false);
+  const [isRecordingVoice, setIsRecordingVoice] = useState(false);
+  const [voiceRecordSeconds, setVoiceRecordSeconds] = useState(0);
+  const [sendingVoiceMessage, setSendingVoiceMessage] = useState(false);
+
   // User Profile & DP states
   const avatarInputRef = useRef(null);
   const [showProfileModal, setShowProfileModal] = useState(false);
@@ -152,6 +178,343 @@ export default function Chat({ user, onLogout, onUserUpdate }) {
     }
     setSelectedMediaFile(null);
     setMediaPreviewUrl(null);
+  };
+
+  const stopCamera = useCallback(() => {
+    if (cameraStreamRef.current) {
+      cameraStreamRef.current.getTracks().forEach((track) => track.stop());
+      cameraStreamRef.current = null;
+    }
+    if (cameraVideoRef.current) {
+      cameraVideoRef.current.srcObject = null;
+    }
+  }, []);
+
+  const startCamera = useCallback(async (facing = 'environment') => {
+    stopCamera();
+    setCameraError('');
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      setCameraError('Camera is not supported in this browser or requires HTTPS.');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: facing },
+        audio: false,
+      });
+      cameraStreamRef.current = stream;
+      if (cameraVideoRef.current) {
+        cameraVideoRef.current.srcObject = stream;
+      }
+    } catch (err) {
+      console.error('Camera start failed:', err);
+      setCameraError(err?.message || 'Camera permission denied or no camera found.');
+    }
+  }, [stopCamera]);
+
+  useEffect(() => {
+    return () => stopCamera();
+  }, [stopCamera]);
+
+  const openCameraModal = () => {
+    if (capturedPhotoUrl) URL.revokeObjectURL(capturedPhotoUrl);
+    setCapturedPhotoUrl(null);
+    setCapturedPhotoFile(null);
+    setCameraCaption('');
+    setCameraError('');
+    setShowCameraModal(true);
+    setTimeout(() => startCamera(cameraFacing), 60);
+  };
+
+  const closeCameraModal = () => {
+    stopCamera();
+    if (capturedPhotoUrl) URL.revokeObjectURL(capturedPhotoUrl);
+    setCapturedPhotoUrl(null);
+    setCapturedPhotoFile(null);
+    setCameraCaption('');
+    setShowCameraModal(false);
+  };
+
+  const handleFlipCamera = () => {
+    const nextFacing = cameraFacing === 'environment' ? 'user' : 'environment';
+    setCameraFacing(nextFacing);
+    startCamera(nextFacing);
+  };
+
+  const handleCapturePhoto = () => {
+    const video = cameraVideoRef.current;
+    if (!video || !video.videoWidth || !video.videoHeight) return;
+    const canvas = document.createElement('canvas');
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    const ctx = canvas.getContext('2d');
+    if (cameraFacing === 'user') {
+      ctx.translate(canvas.width, 0);
+      ctx.scale(-1, 1);
+    }
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    canvas.toBlob(
+      (blob) => {
+        if (!blob) return;
+        const file = new File([blob], `photo-${Date.now()}.jpg`, { type: 'image/jpeg' });
+        const preview = URL.createObjectURL(blob);
+        setCapturedPhotoFile(file);
+        setCapturedPhotoUrl(preview);
+        stopCamera();
+      },
+      'image/jpeg',
+      0.92
+    );
+  };
+
+  const handleRetakePhoto = () => {
+    if (capturedPhotoUrl) URL.revokeObjectURL(capturedPhotoUrl);
+    setCapturedPhotoUrl(null);
+    setCapturedPhotoFile(null);
+    startCamera(cameraFacing);
+  };
+
+  const handleSendCapturedPhoto = async () => {
+    if (!capturedPhotoFile || !selectedId || sendingCapturedPhoto) return;
+    setSendingCapturedPhoto(true);
+    setCameraError('');
+    const caption = cameraCaption.trim();
+
+    try {
+      const uploadedMedia = await api.uploadChatMedia(capturedPhotoFile);
+      const mediaUrl = uploadedMedia?.url || null;
+      const mediaType = uploadedMedia?.type || 'image';
+
+      if (!isGroup && isDirectE2EEReady) {
+        const sent = await sendEncryptedMessage(caption, {
+          conversationId: selectedId,
+          receiverId: other.id,
+          recipientPublicKey: peerPublicKey,
+          mediaUrl,
+          mediaType,
+        });
+        setMessages((prev) => {
+          const id = normalizeId(sent?.id);
+          if (id != null && prev.some((m) => normalizeId(m.id ?? m.ID) === id)) return prev;
+          return [...prev, {
+            id: sent.id,
+            sender_id: user.id,
+            receiver_id: other.id,
+            content: caption,
+            media_url: mediaUrl,
+            media_type: mediaType,
+            mediaUrl,
+            mediaType,
+            ciphertext: sent.ciphertext,
+            iv: sent.iv,
+            encrypted: true,
+            created_at: sent.created_at ?? sent.createdAt ?? new Date().toISOString(),
+          }];
+        });
+        loadConversations();
+      } else if (isGroup && groupKeyReady) {
+        const sent = await sendGroupEncryptedMessage(selectedId, caption, {
+          mediaUrl,
+          mediaType,
+        });
+        setMessages((prev) => {
+          const id = normalizeId(sent?.id);
+          if (id != null && prev.some((m) => normalizeId(m.id ?? m.ID) === id)) return prev;
+          return [...prev, {
+            id: sent.id,
+            sender_id: user.id,
+            receiver_id: null,
+            sender: user,
+            content: caption,
+            media_url: mediaUrl,
+            media_type: mediaType,
+            mediaUrl,
+            mediaType,
+            ciphertext: sent.ciphertext,
+            iv: sent.iv,
+            encrypted: true,
+            created_at: sent.created_at ?? sent.createdAt ?? new Date().toISOString(),
+          }];
+        });
+        loadConversations();
+      } else {
+        if (!isGroup && !isDirectE2EEReady) {
+          throw new Error(peerKeyError || e2eeKeyError || 'End-to-end encryption is not ready for this chat');
+        }
+        await api.sendMessage(selectedId, caption, null, null, null, mediaUrl, mediaType);
+      }
+
+      closeCameraModal();
+      setTimeout(() => messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 60);
+    } catch (err) {
+      console.error('Send captured photo failed:', err);
+      setCameraError(err?.message || 'Failed to send photo');
+    } finally {
+      setSendingCapturedPhoto(false);
+    }
+  };
+
+  const formatRecordTime = (secs) => {
+    const m = Math.floor(secs / 60);
+    const s = secs % 60;
+    return `${m}:${String(s).padStart(2, '0')}`;
+  };
+
+  const cleanupVoiceRecorder = useCallback(() => {
+    if (voiceTimerRef.current) {
+      clearInterval(voiceTimerRef.current);
+      voiceTimerRef.current = null;
+    }
+    if (voiceStreamRef.current) {
+      voiceStreamRef.current.getTracks().forEach((t) => t.stop());
+      voiceStreamRef.current = null;
+    }
+    mediaRecorderRef.current = null;
+    setIsRecordingVoice(false);
+  }, []);
+
+  useEffect(() => {
+    return () => cleanupVoiceRecorder();
+  }, [cleanupVoiceRecorder]);
+
+  const startVoiceRecording = async () => {
+    if (!selectedId || isRecordingVoice || sendingVoiceMessage) return;
+    setSendError('');
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      setSendError('Microphone recording is not supported in this browser.');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      voiceStreamRef.current = stream;
+      voiceChunksRef.current = [];
+      voiceCancelledRef.current = false;
+
+      const preferredTypes = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4'];
+      const mimeType = preferredTypes.find((t) => window.MediaRecorder?.isTypeSupported?.(t)) || '';
+      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+      mediaRecorderRef.current = recorder;
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) {
+          voiceChunksRef.current.push(ev.data);
+        }
+      };
+
+      recorder.onstop = async () => {
+        const wasCancelled = voiceCancelledRef.current;
+        const chunks = [...voiceChunksRef.current];
+        const actualMime = recorder.mimeType || mimeType || 'audio/webm';
+        cleanupVoiceRecorder();
+
+        if (wasCancelled || chunks.length === 0) return;
+
+        const ext = actualMime.includes('mp4') ? 'm4a' : actualMime.includes('ogg') ? 'ogg' : 'webm';
+        const blob = new Blob(chunks, { type: actualMime });
+        const file = new File([blob], `voice-${Date.now()}.${ext}`, { type: actualMime });
+
+        setSendingVoiceMessage(true);
+        try {
+          const uploaded = await api.uploadChatMedia(file);
+          const mediaUrl = uploaded?.url || null;
+          const mediaType = 'audio';
+
+          if (!isGroup && isDirectE2EEReady) {
+            const sent = await sendEncryptedMessage('', {
+              conversationId: selectedId,
+              receiverId: other.id,
+              recipientPublicKey: peerPublicKey,
+              mediaUrl,
+              mediaType,
+            });
+            setMessages((prev) => {
+              const id = normalizeId(sent?.id);
+              if (id != null && prev.some((m) => normalizeId(m.id ?? m.ID) === id)) return prev;
+              return [...prev, {
+                id: sent.id,
+                sender_id: user.id,
+                receiver_id: other.id,
+                content: '',
+                media_url: mediaUrl,
+                media_type: mediaType,
+                mediaUrl,
+                mediaType,
+                ciphertext: sent.ciphertext,
+                iv: sent.iv,
+                encrypted: true,
+                created_at: sent.created_at ?? sent.createdAt ?? new Date().toISOString(),
+              }];
+            });
+            loadConversations();
+          } else if (isGroup && groupKeyReady) {
+            const sent = await sendGroupEncryptedMessage(selectedId, '', {
+              mediaUrl,
+              mediaType,
+            });
+            setMessages((prev) => {
+              const id = normalizeId(sent?.id);
+              if (id != null && prev.some((m) => normalizeId(m.id ?? m.ID) === id)) return prev;
+              return [...prev, {
+                id: sent.id,
+                sender_id: user.id,
+                receiver_id: null,
+                sender: user,
+                content: '',
+                media_url: mediaUrl,
+                media_type: mediaType,
+                mediaUrl,
+                mediaType,
+                ciphertext: sent.ciphertext,
+                iv: sent.iv,
+                encrypted: true,
+                created_at: sent.created_at ?? sent.createdAt ?? new Date().toISOString(),
+              }];
+            });
+            loadConversations();
+          } else {
+            if (!isGroup && !isDirectE2EEReady) {
+              throw new Error(peerKeyError || e2eeKeyError || 'End-to-end encryption is not ready for this chat');
+            }
+            await api.sendMessage(selectedId, '', null, null, null, mediaUrl, mediaType);
+          }
+          setTimeout(() => messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 60);
+        } catch (err) {
+          console.error('Send voice message failed:', err);
+          setSendError(err?.message || 'Failed to send voice message');
+        } finally {
+          setSendingVoiceMessage(false);
+        }
+      };
+
+      recorder.start(250);
+      setVoiceRecordSeconds(0);
+      setIsRecordingVoice(true);
+      voiceTimerRef.current = setInterval(() => {
+        setVoiceRecordSeconds((s) => s + 1);
+      }, 1000);
+    } catch (err) {
+      console.error('Microphone access failed:', err);
+      cleanupVoiceRecorder();
+      setSendError(err?.message || 'Microphone permission denied or unavailable.');
+    }
+  };
+
+  const cancelVoiceRecording = () => {
+    voiceCancelledRef.current = true;
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      mediaRecorderRef.current.stop();
+    } else {
+      cleanupVoiceRecorder();
+    }
+  };
+
+  const stopAndSendVoiceRecording = () => {
+    voiceCancelledRef.current = false;
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      mediaRecorderRef.current.stop();
+    } else {
+      cleanupVoiceRecorder();
+    }
   };
 
   const handleAvatarSelect = async (e) => {
@@ -1898,10 +2261,19 @@ useEffect(() => {
                           {(() => {
                             const mediaUrl = msg.media_url || msg.mediaUrl;
                             if (!mediaUrl) return null;
-                            const isVideo = (msg.media_type || msg.mediaType) === 'video' || /\.(mp4|webm|mov|ogg)($|\?)/i.test(mediaUrl);
+                            const mType = msg.media_type || msg.mediaType;
+                            const isAudio = mType === 'audio' || (!mType && /\.(mp3|wav|m4a)($|\?)/i.test(mediaUrl));
+                            const isVideo = !isAudio && (mType === 'video' || /\.(mp4|webm|mov|ogg)($|\?)/i.test(mediaUrl));
                             return (
-                              <div className="message-media-attachment">
-                                {isVideo ? (
+                              <div className={`message-media-attachment ${isAudio ? 'message-media-attachment--audio' : ''}`}>
+                                {isAudio ? (
+                                  <audio
+                                    src={mediaUrl}
+                                    controls
+                                    className="message-audio-player"
+                                    preload="metadata"
+                                  />
+                                ) : isVideo ? (
                                   <video
                                     src={mediaUrl}
                                     controls
@@ -2017,80 +2389,134 @@ useEffect(() => {
               style={{ display: 'none' }}
               onChange={handleMediaSelect}
             />
-            <textarea
-              ref={textareaRef}
-              className="orbit-composer-textarea"
-              value={inputValue}
-              onChange={(e) => {
-                setInputValue(e.target.value);
-                const t = e.target;
-                t.style.height = 'auto';
-                t.style.height = `${Math.min(t.scrollHeight, 120)}px`;
-
-                const sock = getSocket();
-                if (sock && selectedId) {
-                  sock.emit('typing:start', { conversationId: selectedId });
-                  if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
-                  typingTimeoutRef.current = setTimeout(() => {
-                    sock.emit('typing:stop', { conversationId: selectedId });
-                  }, 2000);
-                }
-              }}
-              placeholder={
-                selectedId
-                  ? (selectedMediaFile
-                    ? 'Add a caption (optional)...'
-                    : `Write a message to ${convTitle(currentConv) || 'chat'}...`)
-                  : 'Select a conversation to start messaging'
-              }
-              rows={2}
-              disabled={!selectedId || uploadingMedia}
-              onKeyDown={handleKeyDown}
-              enterKeyHint="send"
-              autoComplete="off"
-              autoCorrect="on"
-            />
-            <div className="orbit-composer-toolbar">
-              <div className="orbit-composer-tools">
-                <button
-                  type="button"
-                  className="orbit-tool-btn"
-                  title="Attach photo or video"
-                  disabled={!selectedId || uploadingMedia}
-                  onClick={() => mediaInputRef.current?.click()}
-                >
-                  <Plus size={17} />
-                </button>
-                <button
-                  type="button"
-                  className="orbit-tool-btn"
-                  title="Send photo or video"
-                  disabled={!selectedId || uploadingMedia}
-                  onClick={() => mediaInputRef.current?.click()}
-                >
-                  <ImageIcon size={16} />
-                </button>
-                <span className="orbit-enter-hint">↵ to send</span>
-              </div>
-              <button
-                type="submit"
-                className="orbit-send-pill-btn"
-                aria-label="Send"
-                disabled={!selectedId || (!inputValue.trim() && !selectedMediaFile) || uploadingMedia}
-              >
-                {uploadingMedia ? (
-                  <>
-                    <span className="send-btn-spinner" />
-                    <span>Uploading</span>
-                  </>
-                ) : (
-                  <>
+            {isRecordingVoice ? (
+              <div className="orbit-voice-recorder-bar">
+                <div className="orbit-voice-rec-info">
+                  <span className="orbit-voice-rec-dot" />
+                  <span className="orbit-voice-rec-label">Recording voice message</span>
+                  <span className="orbit-voice-rec-timer">{formatRecordTime(voiceRecordSeconds)}</span>
+                </div>
+                <div className="orbit-voice-rec-actions">
+                  <button
+                    type="button"
+                    className="orbit-voice-cancel-btn"
+                    onClick={cancelVoiceRecording}
+                    title="Discard recording"
+                    aria-label="Discard recording"
+                  >
+                    <Trash2 size={16} />
+                    <span>Cancel</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="orbit-send-pill-btn"
+                    onClick={stopAndSendVoiceRecording}
+                    title="Send voice message"
+                    aria-label="Send voice message"
+                  >
                     <span>Send</span>
                     <ArrowUp size={15} />
-                  </>
-                )}
-              </button>
-            </div>
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <>
+                <textarea
+                  ref={textareaRef}
+                  className="orbit-composer-textarea"
+                  value={inputValue}
+                  onChange={(e) => {
+                    setInputValue(e.target.value);
+                    const t = e.target;
+                    t.style.height = 'auto';
+                    t.style.height = `${Math.min(t.scrollHeight, 120)}px`;
+
+                    const sock = getSocket();
+                    if (sock && selectedId) {
+                      sock.emit('typing:start', { conversationId: selectedId });
+                      if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
+                      typingTimeoutRef.current = setTimeout(() => {
+                        sock.emit('typing:stop', { conversationId: selectedId });
+                      }, 2000);
+                    }
+                  }}
+                  placeholder={
+                    selectedId
+                      ? (selectedMediaFile
+                        ? 'Add a caption (optional)...'
+                        : `Write a message to ${convTitle(currentConv) || 'chat'}...`)
+                      : 'Select a conversation to start messaging'
+                  }
+                  rows={2}
+                  disabled={!selectedId || uploadingMedia || sendingVoiceMessage}
+                  onKeyDown={handleKeyDown}
+                  enterKeyHint="send"
+                  autoComplete="off"
+                  autoCorrect="on"
+                />
+                <div className="orbit-composer-toolbar">
+                  <div className="orbit-composer-tools">
+                    <button
+                      type="button"
+                      className="orbit-tool-btn"
+                      title="Attach photo or video"
+                      disabled={!selectedId || uploadingMedia || sendingVoiceMessage}
+                      onClick={() => mediaInputRef.current?.click()}
+                    >
+                      <Plus size={17} />
+                    </button>
+                    <button
+                      type="button"
+                      className="orbit-tool-btn"
+                      title="Send photo or video"
+                      disabled={!selectedId || uploadingMedia || sendingVoiceMessage}
+                      onClick={() => mediaInputRef.current?.click()}
+                    >
+                      <ImageIcon size={16} />
+                    </button>
+                    <button
+                      type="button"
+                      className="orbit-tool-btn"
+                      title="Take a photo with camera"
+                      aria-label="Take photo"
+                      disabled={!selectedId || uploadingMedia || sendingVoiceMessage}
+                      onClick={openCameraModal}
+                    >
+                      <Camera size={16} />
+                    </button>
+                    <button
+                      type="button"
+                      className="orbit-tool-btn"
+                      title="Record voice message"
+                      aria-label="Record voice message"
+                      disabled={!selectedId || uploadingMedia || sendingVoiceMessage}
+                      onClick={startVoiceRecording}
+                    >
+                      <Mic size={16} />
+                    </button>
+                    <span className="orbit-enter-hint">↵ to send</span>
+                  </div>
+                  <button
+                    type="submit"
+                    className="orbit-send-pill-btn"
+                    aria-label="Send"
+                    disabled={!selectedId || (!inputValue.trim() && !selectedMediaFile) || uploadingMedia || sendingVoiceMessage}
+                  >
+                    {uploadingMedia || sendingVoiceMessage ? (
+                      <>
+                        <span className="send-btn-spinner" />
+                        <span>{sendingVoiceMessage ? 'Sending' : 'Uploading'}</span>
+                      </>
+                    ) : (
+                      <>
+                        <span>Send</span>
+                        <ArrowUp size={15} />
+                      </>
+                    )}
+                  </button>
+                </div>
+              </>
+            )}
           </div>
           <div className="orbit-composer-footer">
             <span>
@@ -2180,20 +2606,28 @@ useEffect(() => {
               <div className="orbit-shared-list">
                 {sharedMediaMessages.slice(-6).reverse().map((m, idx) => {
                   const mUrl = m.media_url || m.mediaUrl;
-                  const isVid = (m.media_type || m.mediaType) === 'video' || /\.(mp4|webm|mov|ogg)($|\?)/i.test(mUrl || '');
+                  const mType = m.media_type || m.mediaType;
+                  const isAud = mType === 'audio';
+                  const isVid = !isAud && (mType === 'video' || /\.(mp4|webm|mov|ogg)($|\?)/i.test(mUrl || ''));
                   return (
                     <button
                       key={m.id || idx}
                       type="button"
                       className="orbit-shared-item"
-                      onClick={() => setLightboxMedia({ url: mUrl, type: isVid ? 'video' : 'image' })}
+                      onClick={() => {
+                        if (isAud) {
+                          window.open(mUrl, '_blank');
+                        } else {
+                          setLightboxMedia({ url: mUrl, type: isVid ? 'video' : 'image' });
+                        }
+                      }}
                     >
                       <div className="orbit-shared-icon">
-                        {isVid ? <VideoIcon size={16} /> : <ImageIcon size={16} />}
+                        {isAud ? <Mic size={16} /> : isVid ? <VideoIcon size={16} /> : <ImageIcon size={16} />}
                       </div>
                       <div className="orbit-shared-meta">
                         <div className="orbit-shared-name">
-                          {isVid ? 'Shared video' : 'Shared photo'}
+                          {isAud ? 'Voice message' : isVid ? 'Shared video' : 'Shared photo'}
                         </div>
                         <div className="orbit-shared-date">
                           {formatConvTime(m.created_at || m.createdAt)}
@@ -2520,6 +2954,132 @@ useEffect(() => {
                 Open Full Resolution ↗
               </a>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Camera Photo Capture Modal */}
+      {showCameraModal && (
+        <div className="camera-modal-overlay" onClick={closeCameraModal}>
+          <div className="camera-modal-box" onClick={(e) => e.stopPropagation()}>
+            <div className="camera-modal-header">
+              <div className="camera-modal-title">
+                <Camera size={18} />
+                <span>Take a photo</span>
+              </div>
+              <button
+                type="button"
+                className="profile-modal-close"
+                onClick={closeCameraModal}
+                aria-label="Close camera"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="camera-viewport">
+              {cameraError ? (
+                <div className="camera-error-state">
+                  <Camera size={32} />
+                  <p>{cameraError}</p>
+                  <button
+                    type="button"
+                    className="btn-secondary btn-sm"
+                    onClick={() => {
+                      closeCameraModal();
+                      mediaInputRef.current?.click();
+                    }}
+                  >
+                    Choose from files instead
+                  </button>
+                </div>
+              ) : capturedPhotoUrl ? (
+                <img
+                  src={capturedPhotoUrl}
+                  alt="Captured preview"
+                  className="camera-captured-img"
+                />
+              ) : (
+                <video
+                  ref={cameraVideoRef}
+                  autoPlay
+                  playsInline
+                  muted
+                  className={`camera-live-video ${cameraFacing === 'user' ? 'mirrored' : ''}`}
+                />
+              )}
+            </div>
+
+            {capturedPhotoUrl ? (
+              <div className="camera-post-capture">
+                <input
+                  type="text"
+                  className="camera-caption-input"
+                  value={cameraCaption}
+                  onChange={(e) => setCameraCaption(e.target.value)}
+                  placeholder="Add a caption (optional)..."
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleSendCapturedPhoto();
+                    }
+                  }}
+                />
+                <div className="camera-actions-row">
+                  <button
+                    type="button"
+                    className="camera-secondary-btn"
+                    onClick={handleRetakePhoto}
+                    disabled={sendingCapturedPhoto}
+                  >
+                    <RotateCcw size={15} />
+                    <span>Retake</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="orbit-send-pill-btn"
+                    onClick={handleSendCapturedPhoto}
+                    disabled={sendingCapturedPhoto}
+                  >
+                    {sendingCapturedPhoto ? (
+                      <>
+                        <span className="send-btn-spinner" />
+                        <span>Sending...</span>
+                      </>
+                    ) : (
+                      <>
+                        <span>Send photo</span>
+                        <ArrowUp size={15} />
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              !cameraError && (
+                <div className="camera-live-controls">
+                  <button
+                    type="button"
+                    className="camera-flip-btn"
+                    onClick={handleFlipCamera}
+                    title="Switch camera"
+                    aria-label="Switch camera"
+                  >
+                    <SwitchCamera size={18} />
+                  </button>
+                  <button
+                    type="button"
+                    className="camera-shutter-btn"
+                    onClick={handleCapturePhoto}
+                    title="Capture photo"
+                    aria-label="Capture photo"
+                  >
+                    <span className="camera-shutter-inner" />
+                  </button>
+                  <div style={{ width: 40 }} />
+                </div>
+              )
+            )}
           </div>
         </div>
       )}

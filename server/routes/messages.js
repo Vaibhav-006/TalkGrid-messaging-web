@@ -25,7 +25,11 @@ function createRouter(io) {
       }
       const mediaUrl = getUploadedFileUrl(req, req.file);
       const mime = (req.file.mimetype || '').toLowerCase();
-      const mediaType = mime.startsWith('video') ? 'video' : 'image';
+      const mediaType = mime.startsWith('video')
+        ? 'video'
+        : mime.startsWith('audio')
+          ? 'audio'
+          : 'image';
       return res.status(200).json({ url: mediaUrl, type: mediaType });
     } catch (err) {
       console.error('Chat media upload failed:', err);
