@@ -4,12 +4,15 @@ import {
   deriveSharedKey,
   encryptMessage,
   decryptMessage,
+  generateGroupKey,
+  exportGroupKey,
+  importGroupKey,
 } from '../utils/cryptoUtils';
 import { getPrivateKey } from '../utils/keyStorage';
 import * as api from '../api';
 
 /**
- * E2EE helpers for 1-on-1 direct chats (used by Chat.jsx).
+ * E2EE helpers for both 1-on-1 direct chats and group chats (used by Chat.jsx).
  * Key generation happens once in authKeyHandler on login — this hook only loads existing keys.
  */
 export function useE2EE({ userId, peerId, peerPublicKey }) {
@@ -17,6 +20,8 @@ export function useE2EE({ userId, peerId, peerPublicKey }) {
   const [keyError, setKeyError] = useState('');
   const privateKeyRef = useRef(null);
   const sharedKeyCacheRef = useRef(new Map());
+  const groupKeyCacheRef = useRef(new Map());
+  const groupRawKeyCacheRef = useRef(new Map());
 
   const cacheKey = useCallback((id) => `${userId}:${Number(id)}`, [userId]);
 
@@ -72,7 +77,81 @@ export function useE2EE({ userId, peerId, peerPublicKey }) {
     sharedKeyCacheRef.current.clear();
   }, [peerPublicKey, userId]);
 
-  const decryptChatMessage = useCallback(async (msg, targetPeerPublicKey = peerPublicKey) => {
+  const ensureGroupKey = useCallback(async (conversationId) => {
+    const cid = Number(conversationId);
+    if (!cid || Number.isNaN(cid)) throw new Error('Invalid group conversation id');
+    if (!privateKeyRef.current) throw new Error('Encryption keys not ready');
+
+    if (groupKeyCacheRef.current.has(cid)) {
+      return groupKeyCacheRef.current.get(cid);
+    }
+
+    const status = await api.getGroupKeyStatus(cid);
+    const pubKeyMap = new Map((status.memberPublicKeys || []).map((m) => [Number(m.userId), m.publicKey]));
+
+    let rawBase64 = null;
+
+    if (status.myKey?.encryptedKey && status.myKey?.iv) {
+      const senderId = Number(status.myKey.senderId);
+      let senderPub = pubKeyMap.get(senderId);
+      if (!senderPub) {
+        const fresh = await api.getUserPublicKey(senderId);
+        senderPub = fresh.publicKey;
+      }
+      const sharedKey = await getSharedKeyForPeer(senderId, senderPub);
+      const decrypted = await decryptMessage(sharedKey, status.myKey.encryptedKey, status.myKey.iv, { quiet: true });
+      if (!decrypted || decrypted === '[Unable to decrypt message]') {
+        throw new Error('Unable to decrypt group key');
+      }
+      rawBase64 = decrypted;
+    } else if (!status.hasAnyKeys) {
+      // First member to initialize E2EE for this group: generate & distribute group key
+      const newKey = await generateGroupKey();
+      rawBase64 = await exportGroupKey(newKey);
+
+      const entries = [];
+      for (const [memberId, memberPub] of pubKeyMap.entries()) {
+        try {
+          const sharedKey = await getSharedKeyForPeer(memberId, memberPub);
+          const { ciphertext, iv } = await encryptMessage(sharedKey, rawBase64);
+          entries.push({ userId: memberId, encryptedKey: ciphertext, iv });
+        } catch {
+          // skip member if public key invalid
+        }
+      }
+      if (entries.length > 0) {
+        await api.uploadGroupKeys(cid, entries);
+      }
+    } else {
+      throw new Error('Waiting for another group member to share the group encryption key');
+    }
+
+    const imported = await importGroupKey(rawBase64);
+    groupKeyCacheRef.current.set(cid, imported);
+    groupRawKeyCacheRef.current.set(cid, rawBase64);
+
+    // If any members are missing the key and now have a public key, distribute it to them
+    const missing = (status.missingMemberIds || []).filter((uid) => pubKeyMap.has(Number(uid)));
+    if (missing.length > 0) {
+      const extraEntries = [];
+      for (const uid of missing) {
+        try {
+          const sharedKey = await getSharedKeyForPeer(uid, pubKeyMap.get(Number(uid)));
+          const { ciphertext, iv } = await encryptMessage(sharedKey, rawBase64);
+          extraEntries.push({ userId: Number(uid), encryptedKey: ciphertext, iv });
+        } catch {
+          // ignore
+        }
+      }
+      if (extraEntries.length > 0) {
+        api.uploadGroupKeys(cid, extraEntries).catch(() => {});
+      }
+    }
+
+    return imported;
+  }, [getSharedKeyForPeer]);
+
+  const decryptChatMessage = useCallback(async (msg, targetPeerPublicKey = peerPublicKey, groupConversationId = null) => {
     if (!msg?.ciphertext || !msg?.iv) {
       return msg?.content ?? '';
     }
@@ -82,6 +161,18 @@ export function useE2EE({ userId, peerId, peerPublicKey }) {
 
     const senderId = Number(msg.sender_id ?? msg.senderId);
     const receiverId = Number(msg.receiver_id ?? msg.receiverId);
+    const convId = groupConversationId ?? msg.conversation_id ?? msg.conversationId ?? null;
+
+    // Group encrypted message (no specific receiverId)
+    if (!receiverId && convId) {
+      try {
+        const groupKey = await ensureGroupKey(convId);
+        return decryptMessage(groupKey, msg.ciphertext, msg.iv, { quiet: true });
+      } catch {
+        return '[Unable to decrypt group message]';
+      }
+    }
+
     const peerForDerive = senderId === Number(userId) ? receiverId : senderId;
 
     let peerKey = targetPeerPublicKey;
@@ -100,14 +191,15 @@ export function useE2EE({ userId, peerId, peerPublicKey }) {
     } catch {
       return '[Unable to decrypt message]';
     }
-  }, [userId, peerPublicKey, getSharedKeyForPeer]);
+  }, [userId, peerPublicKey, getSharedKeyForPeer, ensureGroupKey]);
 
-  const decryptMessageList = useCallback(async (list, targetPeerPublicKey = peerPublicKey) => {
-    if (!Array.isArray(list) || !targetPeerPublicKey) return list;
+  const decryptMessageList = useCallback(async (list, targetPeerPublicKey = peerPublicKey, groupConversationId = null) => {
+    if (!Array.isArray(list)) return list;
+    if (!targetPeerPublicKey && !groupConversationId) return list;
     return Promise.all(
       list.map(async (msg) => {
         if (!msg?.encrypted && !msg?.ciphertext) return msg;
-        const content = await decryptChatMessage(msg, targetPeerPublicKey);
+        const content = await decryptChatMessage(msg, targetPeerPublicKey, groupConversationId);
         return { ...msg, content };
       })
     );
@@ -161,6 +253,31 @@ export function useE2EE({ userId, peerId, peerPublicKey }) {
     );
   }, [keysReady, peerId, peerPublicKey, getSharedKeyForPeer]);
 
+  const sendGroupEncryptedMessage = useCallback(async (conversationId, plaintext, options = {}) => {
+    if (!keysReady || !privateKeyRef.current) {
+      throw new Error('Encryption keys not ready');
+    }
+    const cid = Number(conversationId);
+    if (!cid || Number.isNaN(cid)) throw new Error('No group selected');
+
+    const trimmed = plaintext?.trim();
+    if (!trimmed && !options.mediaUrl) return null;
+
+    const groupKey = await ensureGroupKey(cid);
+    const { ciphertext, iv } = await encryptMessage(groupKey, trimmed || '');
+
+    return api.sendGroupEncryptedMessage(
+      cid,
+      ciphertext,
+      iv,
+      options.replyToId ?? null,
+      options.replyToContent ?? null,
+      options.replyToSenderName ?? null,
+      options.mediaUrl ?? null,
+      options.mediaType ?? null
+    );
+  }, [keysReady, ensureGroupKey]);
+
   const isDirectE2EEReady = keysReady && !!peerPublicKey && !!peerId;
 
   return {
@@ -168,7 +285,9 @@ export function useE2EE({ userId, peerId, peerPublicKey }) {
     keyError,
     isDirectE2EEReady,
     loadKeys,
+    ensureGroupKey,
     sendEncryptedMessage,
+    sendGroupEncryptedMessage,
     decryptChatMessage,
     decryptMessageList,
   };

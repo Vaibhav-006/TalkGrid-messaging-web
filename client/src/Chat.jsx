@@ -1,4 +1,28 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
+import {
+  ArrowLeft,
+  ArrowUp,
+  Check,
+  CheckCheck,
+  CircleDot,
+  Ellipsis,
+  Hash,
+  Image as ImageIcon,
+  LockKeyhole,
+  LogOut,
+  MessageCircle,
+  PanelRight,
+  Phone,
+  Plus,
+  Reply,
+  Search,
+  Settings,
+  Sparkles,
+  SquarePen,
+  Users,
+  Video as VideoIcon,
+  X,
+} from 'lucide-react';
 import { getSocket } from './socket';
 import * as api from './api';
 import { useE2EE } from './hooks/useE2EE';
@@ -16,8 +40,28 @@ function convTitle(conv) {
   return u?.display_name || u?.username || '';
 }
 
+function formatConvTime(dateInput) {
+  if (!dateInput) return '';
+  const d = new Date(dateInput);
+  if (Number.isNaN(d.getTime())) return '';
+  const now = new Date();
+  const isToday = d.toDateString() === now.toDateString();
+  if (isToday) {
+    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  }
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (d.toDateString() === yesterday.toDateString()) {
+    return 'Yesterday';
+  }
+  return d.toLocaleDateString([], { month: 'short', day: 'numeric' });
+}
+
 export default function Chat({ user, onLogout, onUserUpdate }) {
   const [conversations, setConversations] = useState([]);
+  const [convTab, setConvTab] = useState('all'); // 'all' | 'direct' | 'groups'
+  const [convFilter, setConvFilter] = useState('');
+  const [showRightPanel, setShowRightPanel] = useState(true);
   const [selectedId, setSelectedId] = useState(null);
   const [currentConv, setCurrentConv] = useState(null);
   const isGroup = !!currentConv?.isGroup;
@@ -307,12 +351,20 @@ useEffect(() => {
   useEffect(() => {
     const socket = getSocket();
     if (!socket) return;
-    const onNewMessage = (msg) => {
-      if (msg.ciphertext || msg.encrypted) return;
-      const cid = msg.conversation_id ?? msg.conversation_ID;
+    const onNewMessage = async (msg) => {
+      const isEncrypted = !!(msg.ciphertext || msg.encrypted);
+      const isDirectEncrypted = isEncrypted && (msg.receiver_id != null || msg.receiverId != null);
+      if (isDirectEncrypted) return;
+
+      const cid = msg.conversation_id ?? msg.conversationId ?? msg.conversation_ID;
       if (cid === selectedId || cid == null) {
+        let content = msg.content;
+        if (isEncrypted && cid) {
+          content = await decryptChatMessage(msg, null, cid);
+        }
         const fixed = {
           ...msg,
+          content,
           created_at: msg.created_at ?? msg.CREATED_AT ?? msg.createdAt ?? new Date().toISOString(),
         };
         setMessages((prev) => {
@@ -592,12 +644,15 @@ useEffect(() => {
     if (isMobile) setMobileChatOpen(true);
   };
 
+  const [groupKeyReady, setGroupKeyReady] = useState(false);
   const socket = getSocket();
   const {
     keysReady,
     isDirectE2EEReady,
     keyError: e2eeKeyError,
+    ensureGroupKey,
     sendEncryptedMessage,
+    sendGroupEncryptedMessage,
     decryptChatMessage,
     decryptMessageList,
     loadKeys,
@@ -607,6 +662,23 @@ useEffect(() => {
     peerId: other?.id,
     peerPublicKey,
   });
+
+  useEffect(() => {
+    if (!selectedId || !isGroup || !keysReady) {
+      setGroupKeyReady(false);
+      return;
+    }
+    let cancelled = false;
+    ensureGroupKey(selectedId)
+      .then(() => {
+        if (!cancelled) setGroupKeyReady(true);
+      })
+      .catch((err) => {
+        console.warn('[E2EE] Group key init:', err?.message);
+        if (!cancelled) setGroupKeyReady(false);
+      });
+    return () => { cancelled = true; };
+  }, [selectedId, isGroup, keysReady, ensureGroupKey]);
 
   useEffect(() => {
     if (!other?.id || isGroup) {
@@ -631,7 +703,9 @@ useEffect(() => {
   }, [other?.id, isGroup, selectedId]);
 
   useEffect(() => {
-    if (!selectedId || isGroup || !peerPublicKey || !keysReady) return;
+    if (!selectedId || !keysReady) return;
+    if (!isGroup && !peerPublicKey) return;
+    if (isGroup && !groupKeyReady) return;
     let cancelled = false;
     (async () => {
       const needsDecrypt = messages.some(
@@ -639,7 +713,11 @@ useEffect(() => {
       );
       if (!needsDecrypt) return;
       try {
-        const decrypted = await decryptMessageList(messages, peerPublicKey);
+        const decrypted = await decryptMessageList(
+          messages,
+          isGroup ? null : peerPublicKey,
+          isGroup ? selectedId : null
+        );
         if (!cancelled) {
           setMessages((prev) => {
             if (prev.length !== decrypted.length) return decrypted;
@@ -652,7 +730,7 @@ useEffect(() => {
       }
     })();
     return () => { cancelled = true; };
-  }, [selectedId, isGroup, peerPublicKey, keysReady, messages, decryptMessageList]);
+  }, [selectedId, isGroup, peerPublicKey, groupKeyReady, keysReady, messages, decryptMessageList]);
 
   useEffect(() => {
     const sock = getSocket();
@@ -772,6 +850,41 @@ useEffect(() => {
             id: sent.id,
             sender_id: user.id,
             receiver_id: other.id,
+            content,
+            media_url: mediaUrl,
+            media_type: mediaType,
+            mediaUrl,
+            mediaType,
+            ciphertext: sent.ciphertext,
+            iv: sent.iv,
+            encrypted: true,
+            created_at: sent.created_at ?? sent.createdAt ?? new Date().toISOString(),
+            reply_to_id: replyId,
+            reply_to_content: replyContent,
+            reply_to_sender_name: replySenderName,
+            replyToId: replyId,
+            replyToContent: replyContent,
+            replyToSenderName: replySenderName,
+          }];
+        });
+        setTimeout(() => messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 50);
+        loadConversations();
+      } else if (isGroup && groupKeyReady) {
+        const sent = await sendGroupEncryptedMessage(selectedId, content, {
+          replyToId: replyId,
+          replyToContent: replyContent,
+          replyToSenderName: replySenderName,
+          mediaUrl,
+          mediaType,
+        });
+        setMessages((prev) => {
+          const id = normalizeId(sent?.id);
+          if (id != null && prev.some((m) => normalizeId(m.id ?? m.ID) === id)) return prev;
+          return [...prev, {
+            id: sent.id,
+            sender_id: user.id,
+            receiver_id: null,
+            sender: user,
             content,
             media_url: mediaUrl,
             media_type: mediaType,
@@ -955,51 +1068,276 @@ useEffect(() => {
     }
   }
 
+  const filteredConversations = conversations.filter((c) => {
+    if (convTab === 'direct' && c.isGroup) return false;
+    if (convTab === 'groups' && !c.isGroup) return false;
+    if (convFilter.trim()) {
+      const q = convFilter.trim().toLowerCase();
+      const title = convTitle(c).toLowerCase();
+      const preview = (c.lastMessage || '').toLowerCase();
+      if (!title.includes(q) && !preview.includes(q)) return false;
+    }
+    return true;
+  });
+
+  const groupConversations = conversations.filter((c) => c.isGroup);
+  const sharedMediaMessages = messages.filter((m) => m.media_url || m.mediaUrl);
+
+  const openMyProfile = () => {
+    setProfileDisplayName(user.display_name || user.displayName || user.username || '');
+    setProfileBio(user.bio || '');
+    setProfileAvatarUrl(user.avatar_url || user.avatarUrl || '');
+    setProfileStatusMsg('');
+    setShowProfileModal(true);
+  };
+
   return (
     <div className={layoutClass}>
       <VoiceCallOverlay voice={voice} peerUser={other} />
       {selectedStatuses && (
-  <StatusPage
-    statuses={selectedStatuses}
-    onClose={() => setSelectedStatuses(null)}
-    currentUserId={user.id}
-    setStatuses={setStatuses}
-    setSelectedStatuses={setSelectedStatuses}
-  />
-)}
+        <StatusPage
+          statuses={selectedStatuses}
+          onClose={() => setSelectedStatuses(null)}
+          currentUserId={user.id}
+          setStatuses={setStatuses}
+          setSelectedStatuses={setSelectedStatuses}
+        />
+      )}
+
+      {/* Column 1: Orbit Dark Plum Navigation Rail */}
+      <aside className="orbit-nav-rail">
+        <div className="orbit-rail-brand">
+          <div className="orbit-rail-logo" aria-hidden>
+            <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" />
+              <rect x="8.5" y="8.5" width="2.6" height="2.6" rx="0.7" fill="currentColor" stroke="none" />
+              <rect x="12.9" y="8.5" width="2.6" height="2.6" rx="0.7" fill="currentColor" stroke="none" />
+              <rect x="8.5" y="12.9" width="2.6" height="2.6" rx="0.7" fill="currentColor" stroke="none" />
+              <rect x="12.9" y="12.9" width="2.6" height="2.6" rx="0.7" fill="currentColor" stroke="none" />
+            </svg>
+          </div>
+          <div className="orbit-rail-brand-text">
+            <div className="orbit-rail-title">TalkGrid</div>
+            <div className="orbit-rail-subtitle">PRIVATE &amp; CONNECTED</div>
+          </div>
+        </div>
+
+        <div className="orbit-rail-section-label">
+          <span>Your space</span>
+        </div>
+        <nav className="orbit-rail-nav">
+          <button
+            type="button"
+            className={`orbit-rail-item ${convTab === 'all' && !showNewChat ? 'active' : ''}`}
+            onClick={() => { setShowNewChat(false); setConvTab('all'); }}
+          >
+            <MessageCircle size={16} />
+            <span className="orbit-rail-item-label">Messages</span>
+            <span className="orbit-rail-badge">{conversations.length}</span>
+          </button>
+          <button
+            type="button"
+            className={`orbit-rail-item ${convTab === 'direct' && !showNewChat ? 'active' : ''}`}
+            onClick={() => { setShowNewChat(false); setConvTab('direct'); }}
+          >
+            <LockKeyhole size={16} />
+            <span className="orbit-rail-item-label">Personal</span>
+          </button>
+          <button
+            type="button"
+            className={`orbit-rail-item ${convTab === 'groups' && !showNewChat ? 'active' : ''}`}
+            onClick={() => { setShowNewChat(false); setConvTab('groups'); }}
+          >
+            <Users size={16} />
+            <span className="orbit-rail-item-label">Groups</span>
+          </button>
+          <button
+            type="button"
+            className="orbit-rail-item"
+            onClick={() => {
+              if (statuses.length > 0) {
+                setSelectedStatuses(statuses[0]);
+              }
+            }}
+          >
+            <CircleDot size={16} />
+            <span className="orbit-rail-item-label">Stories</span>
+            {statuses.length > 0 && <span className="orbit-rail-dot" />}
+          </button>
+        </nav>
+
+        <div className="orbit-rail-section-label orbit-rail-section-label--spaced">
+          <span>Channels</span>
+          <button
+            type="button"
+            className="orbit-rail-add-btn"
+            onClick={() => openNewChat('group')}
+            title="Create new group"
+            aria-label="Create new group"
+          >
+            <Plus size={15} />
+          </button>
+        </div>
+        <div className="orbit-rail-channels">
+          {groupConversations.length === 0 ? (
+            <div className="orbit-rail-empty-ch">No groups yet</div>
+          ) : (
+            groupConversations.slice(0, 6).map((g) => (
+              <button
+                key={g.id}
+                type="button"
+                className={`orbit-rail-channel ${g.id === selectedId ? 'active' : ''}`}
+                onClick={() => {
+                  setShowNewChat(false);
+                  selectConversation(g.id);
+                }}
+              >
+                <Hash size={15} className="orbit-rail-hash" />
+                <span className="orbit-rail-channel-name">{g.name || 'Group'}</span>
+              </button>
+            ))
+          )}
+        </div>
+
+        <div className="orbit-rail-e2ee-card">
+          <div className="orbit-rail-e2ee-title">
+            <Sparkles size={15} className="orbit-rail-sparkle" />
+            <span>Zero-Knowledge</span>
+          </div>
+          <p className="orbit-rail-e2ee-desc">
+            Direct &amp; group chats are encrypted end-to-end on your device.
+          </p>
+          <div className="orbit-rail-progress-wrap">
+            <div className="orbit-rail-progress-bar">
+              <div
+                className="orbit-rail-progress-fill"
+                style={{ width: keysReady ? '100%' : '45%' }}
+              />
+            </div>
+            <span className="orbit-rail-progress-label">
+              {keysReady ? 'E2EE' : 'Sync'}
+            </span>
+          </div>
+        </div>
+
+        <div className="orbit-rail-user-footer">
+          <div
+            className="orbit-rail-user-card"
+            onClick={openMyProfile}
+            title="Edit Profile, DP & Bio"
+            role="button"
+            tabIndex={0}
+          >
+            <Avatar user={user} size={36} presence={!!socket?.connected} />
+            <div className="orbit-rail-user-meta">
+              <div className="orbit-rail-user-name">{user.display_name || user.username}</div>
+              <div className="orbit-rail-user-status">
+                <span className={`orbit-status-dot ${socket?.connected ? 'online' : ''}`} />
+                {socket?.connected ? 'Available' : 'Connecting'}
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            className="orbit-rail-logout-btn"
+            onClick={onLogout}
+            title="Logout"
+            aria-label="Logout"
+          >
+            <LogOut size={16} />
+          </button>
+        </div>
+      </aside>
+
+      {/* Column 2: Warm Cream Conversations List */}
       <aside className="sidebar">
-        <header className="sidebar-header">
-          <div className="brand">
-            <div className="brand-logo" aria-hidden>
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" />
-              </svg>
+        <header className="orbit-conv-header">
+          <div className="orbit-conv-header-top">
+            <div>
+              <h1 className="orbit-conv-title">Messages</h1>
+              <p className="orbit-conv-subtitle">A good place to pick up.</p>
             </div>
-            <div className="brand-text">
-              <h1>TalkGrid</h1>
-              <span className="brand-tagline">Messages</span>
+            <div className="orbit-conv-header-btns">
+              <button
+                type="button"
+                className="orbit-icon-btn orbit-mobile-only-btn"
+                onClick={openMyProfile}
+                title="Edit Profile & DP"
+                aria-label="Edit Profile"
+              >
+                <Avatar user={user} size={26} presence={!!socket?.connected} />
+              </button>
+              <button
+                type="button"
+                className="orbit-icon-btn"
+                onClick={() => openNewChat('direct')}
+                title="New chat"
+                aria-label="New chat"
+              >
+                <SquarePen size={17} />
+              </button>
+              <button
+                type="button"
+                className="orbit-icon-btn orbit-mobile-only-btn"
+                onClick={onLogout}
+                title="Logout"
+                aria-label="Logout"
+              >
+                <LogOut size={16} />
+              </button>
             </div>
           </div>
-          <div className="sidebar-header-actions">
-            <div
-              className="user-pill user-pill--clickable"
-              onClick={() => {
-                setProfileDisplayName(user.display_name || user.displayName || user.username || '');
-                setProfileBio(user.bio || '');
-                setProfileAvatarUrl(user.avatar_url || user.avatarUrl || '');
-                setProfileStatusMsg('');
-                setShowProfileModal(true);
-              }}
-              title="Click to edit profile & DP"
-              role="button"
-              tabIndex={0}
-            >
-              <Avatar user={user} size={28} presence={!!socket?.connected} />
-              <span className="user-pill-name">{user.display_name || user.username}</span>
-            </div>
-            <button className="btn-ghost btn-sm logout-btn" onClick={onLogout} type="button">Logout</button>
-          </div>
+
+          {!showNewChat && (
+            <>
+              <div className="orbit-search-wrap">
+                <Search size={15} className="orbit-search-icon" />
+                <input
+                  type="text"
+                  className="orbit-search-input"
+                  value={convFilter}
+                  onChange={(e) => setConvFilter(e.target.value)}
+                  placeholder="Find a conversation"
+                />
+                {convFilter && (
+                  <button
+                    type="button"
+                    className="orbit-search-clear"
+                    onClick={() => setConvFilter('')}
+                    aria-label="Clear search"
+                  >
+                    <X size={14} />
+                  </button>
+                )}
+              </div>
+
+              <div className="orbit-tabs">
+                <button
+                  type="button"
+                  className={`orbit-tab ${convTab === 'all' ? 'active' : ''}`}
+                  onClick={() => setConvTab('all')}
+                >
+                  All
+                </button>
+                <button
+                  type="button"
+                  className={`orbit-tab ${convTab === 'direct' ? 'active' : ''}`}
+                  onClick={() => setConvTab('direct')}
+                >
+                  Personal
+                </button>
+                <button
+                  type="button"
+                  className={`orbit-tab ${convTab === 'groups' ? 'active' : ''}`}
+                  onClick={() => setConvTab('groups')}
+                >
+                  Groups
+                </button>
+              </div>
+            </>
+          )}
         </header>
+
         {showNewChat ? (
           <>
             <div className="new-chat-header new-chat-header--tabs">
@@ -1094,51 +1432,58 @@ useEffect(() => {
           </>
         ) : (
           <>
-            <div className="new-chat-header new-chat-header--actions">
-              <span className="section-label">Conversations</span>
-              <div className="new-chat-actions">
-                <button type="button" className="btn-secondary btn-sm" onClick={() => openNewChat('direct')}>
-                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2.5" aria-hidden>
-                    <path d="M12 5v14M5 12h14" />
-                  </svg>
-                  Chat
+            <StatusBar
+              statuses={statuses}
+              currentUser={user}
+              onRefresh={loadStatuses}
+              onOpen={(group) => setSelectedStatuses(group)}
+            />
+            <div className="orbit-conv-section-row">
+              <span>RECENT</span>
+              <div className="orbit-conv-quick-btns">
+                <button type="button" className="orbit-mini-pill-btn" onClick={() => openNewChat('direct')}>
+                  + Chat
                 </button>
-                <button type="button" className="btn-primary btn-sm" onClick={() => openNewChat('group')}>
-                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2.5" aria-hidden>
-                    <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
-                    <circle cx="9" cy="7" r="4" />
-                    <path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" />
-                  </svg>
-                  Group
+                <button type="button" className="orbit-mini-pill-btn orbit-mini-pill-btn--primary" onClick={() => openNewChat('group')}>
+                  + Group
                 </button>
               </div>
             </div>
-            <StatusBar
-  statuses={statuses}
-  currentUser={user}
-  onRefresh={loadStatuses}
-  onOpen={(group) => setSelectedStatuses(group)}
-/>
             {listError && <div key="list-error" className="sidebar-error">{listError}</div>}
             <div className="conversation-list">
-              {conversations.map((c) => (
-                <button
-                  key={c.id}
-                  type="button"
-                  className={`conversation-item ${c.id === selectedId ? 'active' : ''}`}
-                  onClick={() => selectConversation(c.id)}
-                >
-                  {c.isGroup ? (
-                    <GroupAvatar name={c.name} size={48} />
-                  ) : (
-                    <Avatar user={c.otherUser} size={48} presence={isUserOnline(c.otherUser?.id)} />
-                  )}
-                  <div className="meta">
-                    <p className="name">{convTitle(c)}</p>
-                    <p className="preview">{c.lastMessage || 'No messages yet'}</p>
-                  </div>
-                </button>
-              ))}
+              {filteredConversations.length === 0 ? (
+                <div className="orbit-empty-list">
+                  <p>No conversations found.</p>
+                </div>
+              ) : (
+                filteredConversations.map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    className={`conversation-item ${c.id === selectedId ? 'active' : ''}`}
+                    onClick={() => selectConversation(c.id)}
+                  >
+                    {c.isGroup ? (
+                      <GroupAvatar name={c.name} size={42} />
+                    ) : (
+                      <Avatar user={c.otherUser} size={42} presence={isUserOnline(c.otherUser?.id)} />
+                    )}
+                    <div className="meta">
+                      <div className="orbit-conv-row-top">
+                        <p className="name">{convTitle(c)}</p>
+                        <span className="orbit-conv-time">{formatConvTime(c.lastAt)}</span>
+                      </div>
+                      <p className="preview">{c.lastMessage || 'No messages yet'}</p>
+                      <div className="orbit-conv-tags">
+                        <span className="orbit-conv-tag">
+                          {c.isGroup ? `${c.members?.length || 0} members · E2EE` : 'Personal · E2EE'}
+                        </span>
+                        {c.id === selectedId && <span className="orbit-conv-active-dot" />}
+                      </div>
+                    </div>
+                  </button>
+                ))
+              )}
             </div>
           </>
         )}
@@ -1176,21 +1521,18 @@ useEffect(() => {
                   onClick={() => setMobileChatOpen(false)}
                   aria-label="Back to chats"
                 >
-                  <svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor" aria-hidden>
-                    <path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z" />
-                  </svg>
+                  <ArrowLeft size={20} />
                 </button>
               )}
               {isGroup ? (
-                <GroupAvatar name={currentConv?.name} size={42} />
+                <GroupAvatar name={currentConv?.name} size={40} />
               ) : (
                 <div
                   className="chat-header-avatar-clickable"
                   onClick={() => other && setSelectedUserProfile(other)}
                   title="View profile & DP"
-                  style={{ cursor: 'pointer' }}
                 >
-                  <Avatar user={other} size={42} presence={isUserOnline(other?.id)} />
+                  <Avatar user={other} size={40} presence={isUserOnline(other?.id)} />
                 </div>
               )}
               <div
@@ -1205,61 +1547,64 @@ useEffect(() => {
                     <span className="typing-indicator">{typingLabel}</span>
                   ) : (
                     isGroup
-                      ? `${memberCount} members`
+                      ? `${memberCount} members${groupKeyReady ? ' · End-to-end encrypted' : ''}`
                       : isDirectE2EEReady
-                        ? (isUserOnline(other?.id) ? 'Online · End-to-end encrypted' : 'Offline · End-to-end encrypted')
-                        : (isUserOnline(other?.id) ? 'Online' : 'Offline')
+                        ? (isUserOnline(other?.id) ? 'Active now · End-to-end encrypted' : 'Offline · End-to-end encrypted')
+                        : (isUserOnline(other?.id) ? 'Active now' : 'Offline')
                   )}
                 </p>
               </div>
-              {!isGroup && (
-                <button
-                  type="button"
-                  className="chat-call-btn"
-                  onClick={() => voice.startCall()}
-                  disabled={!other || voice.phase !== 'idle'}
-                  title="Voice call"
-                  aria-label="Start voice call"
-                >
-                  <svg viewBox="0 0 24 24" fill="currentColor" width="22" height="22" aria-hidden>
-                    <path d="M20.01 15.38c-1.23 0-2.42-.2-3.53-.56-.35-.12-.74-.03-1.01.24l-1.57 1.97c-2.83-1.35-5.48-3.9-6.89-6.83l1.95-1.66c.27-.28.35-.67.24-1.02-.37-1.11-.56-2.3-.56-3.53 0-.54-.45-.99-.99-.99H4.19C3.65 3 3 3.24 3 3.99 3 13.28 10.73 21 20.01 21c.71 0 .99-.63.99-1.18v-3.45c0-.54-.45-.99-.99-.99z" />
-                  </svg>
-                </button>
-              )}
-              {isGroup && (
-                <button
-                  type="button"
-                  className="chat-settings-btn"
-                  onClick={() => { setShowGroupSettings(true); setGroupActionError(''); setShowChatMenu(false); }}
-                  title="Group settings"
-                  aria-label="Group settings"
-                >
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" width="22" height="22" aria-hidden>
-                    <circle cx="12" cy="12" r="3" />
-                    <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z" />
-                  </svg>
-                </button>
-              )}
-              <div className="chat-menu-wrap" ref={chatMenuRef}>
-                <button
-                  type="button"
-                  className="chat-menu-btn"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setShowChatMenu((open) => !open);
-                  }}
-                  title="Chat options"
-                  aria-label="Chat options"
-                  aria-expanded={showChatMenu}
-                  aria-haspopup="menu"
-                >
-                  <svg viewBox="0 0 24 24" fill="currentColor" width="22" height="22" aria-hidden>
-                    <circle cx="12" cy="5" r="2" />
-                    <circle cx="12" cy="12" r="2" />
-                    <circle cx="12" cy="19" r="2" />
-                  </svg>
-                </button>
-                {showChatMenu && (
+              <div className="orbit-chat-header-actions">
+                {!isGroup && (
+                  <button
+                    type="button"
+                    className="orbit-header-icon-btn"
+                    onClick={() => voice.startCall()}
+                    disabled={!other || voice.phase !== 'idle'}
+                    title="Voice call"
+                    aria-label="Start voice call"
+                  >
+                    <Phone size={18} />
+                  </button>
+                )}
+                {isGroup && (
+                  <button
+                    type="button"
+                    className="orbit-header-icon-btn"
+                    onClick={() => { setShowGroupSettings(true); setGroupActionError(''); setShowChatMenu(false); }}
+                    title="Group settings"
+                    aria-label="Group settings"
+                  >
+                    <Settings size={18} />
+                  </button>
+                )}
+                {!isMobile && (
+                  <button
+                    type="button"
+                    className={`orbit-header-icon-btn ${showRightPanel ? 'active' : ''}`}
+                    onClick={() => setShowRightPanel((v) => !v)}
+                    title="Toggle conversation details"
+                    aria-label="Toggle conversation details"
+                  >
+                    <PanelRight size={18} />
+                  </button>
+                )}
+                <div className="chat-menu-wrap" ref={chatMenuRef}>
+                  <button
+                    type="button"
+                    className="orbit-header-icon-btn"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setShowChatMenu((open) => !open);
+                    }}
+                    title="Chat options"
+                    aria-label="Chat options"
+                    aria-expanded={showChatMenu}
+                    aria-haspopup="menu"
+                  >
+                    <Ellipsis size={18} />
+                  </button>
+                  {showChatMenu && (
                   <div
                     className="chat-menu-dropdown"
                     role="menu"
@@ -1283,6 +1628,7 @@ useEffect(() => {
                     </button>
                   </div>
                 )}
+                </div>
               </div>
             </header>
             {chatActionError && (
@@ -1353,6 +1699,11 @@ useEffect(() => {
               </div>
             )}
             <div className="chat-messages" ref={chatMessagesRef}>
+              <div className="orbit-date-divider">
+                <span className="orbit-date-line" />
+                <span className="orbit-date-pill">Today</span>
+                <span className="orbit-date-line" />
+              </div>
               {loading ? (
                 <div key="loading" className="chat-loading">
                   <div className="loading-spinner" aria-hidden />
@@ -1364,6 +1715,9 @@ useEffect(() => {
                   const msgId = msg.id ?? msg.ID ?? `msg-${index}`;
                   const createdRaw = msg.created_at ?? msg.CREATED_AT ?? msg.createdAt;
                   const createdDate = parseCreatedAt(createdRaw);
+                  const timeStr = createdDate
+                    ? createdDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                    : '';
                   const canDelete = isMe;
                   const sender = msg.sender;
                   const senderLabel = sender?.display_name || sender?.username;
@@ -1470,169 +1824,192 @@ useEffect(() => {
 
                   return (
                     <div key={msgId} className={`message-row ${isMe ? 'me' : ''}`}>
-                      <div
-                        className="message-bubble"
-                        onTouchStart={onTouchStart}
-                        onTouchMove={onTouchMove}
-                        onTouchEnd={onTouchEnd}
-                        onTouchCancel={onTouchCancel}
-                        onContextMenu={onContextMenu}
-                      >
-                        {isGroup && !isMe && senderLabel && (
-                          <p className="message-sender-name">{senderLabel}</p>
-                        )}
-                        {hasReply && (
-                          <div className="reply-quote">
-                            <span className="reply-quote-sender">
-                              {msg.reply_to_sender_name || msg.replyToSenderName || 'Message'}
-                            </span>
-                            <span className="reply-quote-content">
-                              {msg.reply_to_content || msg.replyToContent || ''}
-                            </span>
-                          </div>
-                        )}
-                        <button
-                          type="button"
-                          className="message-reply-btn"
-                          onTouchStart={(e) => {
-                            e.stopPropagation();
-                            if (holdTimer) {
-                              clearTimeout(holdTimer);
-                              holdTimer = null;
-                            }
-                          }}
-                          onTouchMove={(e) => e.stopPropagation()}
-                          onTouchEnd={(e) => e.stopPropagation()}
-                          onTouchCancel={(e) => e.stopPropagation()}
-                          onContextMenu={(e) => {
-                            e.preventDefault();
-                            e.stopPropagation();
-                          }}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            if (holdTimer) {
-                              clearTimeout(holdTimer);
-                              holdTimer = null;
-                            }
-                            setReplyingTo({
-                              id: msg.id ?? msg.ID,
-                              content: msg.content,
-                              senderName: senderNameForReply,
-                            });
-                          }}
-                          title="Reply"
-                          aria-label="Reply to message"
-                        >
-                          ↩
-                        </button>
-                        {(() => {
-                          const mediaUrl = msg.media_url || msg.mediaUrl;
-                          if (!mediaUrl) return null;
-                          const isVideo = (msg.media_type || msg.mediaType) === 'video' || /\.(mp4|webm|mov|ogg)($|\?)/i.test(mediaUrl);
-                          return (
-                            <div className="message-media-attachment">
-                              {isVideo ? (
-                                <video
-                                  src={mediaUrl}
-                                  controls
-                                  className="message-video-player"
-                                  preload="metadata"
-                                />
-                              ) : (
-                                <img
-                                  src={mediaUrl}
-                                  alt="Shared media"
-                                  className="message-image-preview"
-                                  loading="lazy"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setLightboxMedia({ url: mediaUrl, type: 'image' });
-                                  }}
-                                />
-                              )}
-                            </div>
-                          );
-                        })()}
-                        {msg.content && msg.content !== '🔒 Encrypted message' && (
-                          <div className="message-text-content">{msg.content}</div>
-                        )}
-                        {msg.content === '🔒 Encrypted message' && !msg.media_url && !msg.mediaUrl && (
-                          <div className="message-text-content">{msg.content}</div>
-                        )}
-                        <div className="message-time">
-                          {createdDate
-                            ? createdDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-                            : ''}
-                          {isMe && (
-                            <span style={{ marginLeft: '4px', verticalAlign: 'middle', display: 'inline-flex', alignItems: 'center' }}>
-                              {msg.status === 'seen' ? (
-                                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="var(--primary, #10b981)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                  <path d="M18 6 7 17l-5-5"/>
-                                  <path d="M22 10l-7.5 7.5L13 16"/>
-                                </svg>
-                              ) : (
-                                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ opacity: 0.6 }}>
-                                  <path d="M20 6 9 17l-5-5"/>
-                                </svg>
-                              )}
-                            </span>
+                      {!isMe && (
+                        <div className="orbit-msg-avatar">
+                          <Avatar user={sender || other} size={28} />
+                        </div>
+                      )}
+                      <div className={`orbit-msg-col ${isMe ? 'me' : ''}`}>
+                        <div className={`orbit-msg-meta ${isMe ? 'me' : ''}`}>
+                          {isMe ? (
+                            <>
+                              <span className="orbit-msg-time">{timeStr}</span>
+                              <span className="orbit-msg-sender">You</span>
+                            </>
+                          ) : (
+                            <>
+                              <span className="orbit-msg-sender">{senderNameForReply}</span>
+                              <span className="orbit-msg-time">{timeStr}</span>
+                            </>
                           )}
                         </div>
+                        <div
+                          className="message-bubble"
+                          onTouchStart={onTouchStart}
+                          onTouchMove={onTouchMove}
+                          onTouchEnd={onTouchEnd}
+                          onTouchCancel={onTouchCancel}
+                          onContextMenu={onContextMenu}
+                        >
+                          {hasReply && (
+                            <div className="reply-quote">
+                              <span className="reply-quote-sender">
+                                {msg.reply_to_sender_name || msg.replyToSenderName || 'Message'}
+                              </span>
+                              <span className="reply-quote-content">
+                                {msg.reply_to_content || msg.replyToContent || ''}
+                              </span>
+                            </div>
+                          )}
+                          <button
+                            type="button"
+                            className="message-reply-btn"
+                            onTouchStart={(e) => {
+                              e.stopPropagation();
+                              if (holdTimer) {
+                                clearTimeout(holdTimer);
+                                holdTimer = null;
+                              }
+                            }}
+                            onTouchMove={(e) => e.stopPropagation()}
+                            onTouchEnd={(e) => e.stopPropagation()}
+                            onTouchCancel={(e) => e.stopPropagation()}
+                            onContextMenu={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                            }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (holdTimer) {
+                                clearTimeout(holdTimer);
+                                holdTimer = null;
+                              }
+                              setReplyingTo({
+                                id: msg.id ?? msg.ID,
+                                content: msg.content,
+                                senderName: senderNameForReply,
+                              });
+                            }}
+                            title="Reply"
+                            aria-label="Reply to message"
+                          >
+                            <Reply size={14} />
+                          </button>
+                          {(() => {
+                            const mediaUrl = msg.media_url || msg.mediaUrl;
+                            if (!mediaUrl) return null;
+                            const isVideo = (msg.media_type || msg.mediaType) === 'video' || /\.(mp4|webm|mov|ogg)($|\?)/i.test(mediaUrl);
+                            return (
+                              <div className="message-media-attachment">
+                                {isVideo ? (
+                                  <video
+                                    src={mediaUrl}
+                                    controls
+                                    className="message-video-player"
+                                    preload="metadata"
+                                  />
+                                ) : (
+                                  <img
+                                    src={mediaUrl}
+                                    alt="Shared media"
+                                    className="message-image-preview"
+                                    loading="lazy"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setLightboxMedia({ url: mediaUrl, type: 'image' });
+                                    }}
+                                  />
+                                )}
+                              </div>
+                            );
+                          })()}
+                          {msg.content && msg.content !== '🔒 Encrypted message' && (
+                            <div className="message-text-content">{msg.content}</div>
+                          )}
+                          {msg.content === '🔒 Encrypted message' && !msg.media_url && !msg.mediaUrl && (
+                            <div className="message-text-content">{msg.content}</div>
+                          )}
+                        </div>
+                        {isMe && (
+                          <div className="orbit-msg-status">
+                            {msg.status === 'seen' ? (
+                              <>
+                                <span>Seen</span>
+                                <CheckCheck size={14} className="orbit-seen-icon" />
+                              </>
+                            ) : (
+                              <>
+                                <span>Sent</span>
+                                <Check size={13} className="orbit-sent-icon" />
+                              </>
+                            )}
+                          </div>
+                        )}
                       </div>
                     </div>
                   );
                 })
+              )}
+              {isTyping && (
+                <div className="orbit-typing-row">
+                  <span className="orbit-typing-dots">
+                    <i />
+                    <i />
+                    <i />
+                  </span>
+                  <span>{typingLabel}</span>
+                </div>
               )}
               <div key="messages-end" ref={messagesEndRef} />
             </div>
           </>
         )}
         <form className="chat-input-wrap" onSubmit={handleSend}>
-          {mediaPreviewUrl && (
-            <div className="chat-media-preview-bar">
-              <div className="chat-media-preview-thumb">
-                {selectedMediaFile?.type?.startsWith('video') ? (
-                  <video src={mediaPreviewUrl} className="preview-media-element" />
-                ) : (
-                  <img src={mediaPreviewUrl} alt="Preview" className="preview-media-element" />
-                )}
-                <span className="preview-media-badge">
-                  {selectedMediaFile?.type?.startsWith('video') ? '🎥 Video' : '📷 Photo'}
-                </span>
+          <div className={`orbit-composer-card ${!selectedId ? 'chat-input-disabled' : ''}`}>
+            {mediaPreviewUrl && (
+              <div className="chat-media-preview-bar">
+                <div className="chat-media-preview-thumb">
+                  {selectedMediaFile?.type?.startsWith('video') ? (
+                    <video src={mediaPreviewUrl} className="preview-media-element" />
+                  ) : (
+                    <img src={mediaPreviewUrl} alt="Preview" className="preview-media-element" />
+                  )}
+                  <span className="preview-media-badge">
+                    {selectedMediaFile?.type?.startsWith('video') ? '🎥 Video' : '📷 Photo'}
+                  </span>
+                </div>
+                <div className="chat-media-preview-info">
+                  <span className="chat-media-filename">{selectedMediaFile?.name}</span>
+                  <span className="chat-media-filesize">
+                    {selectedMediaFile?.size ? `${(selectedMediaFile.size / (1024 * 1024)).toFixed(1)} MB` : ''}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="reply-preview-close"
+                  onClick={clearSelectedMedia}
+                  aria-label="Remove media"
+                >
+                  ×
+                </button>
               </div>
-              <div className="chat-media-preview-info">
-                <span className="chat-media-filename">{selectedMediaFile?.name}</span>
-                <span className="chat-media-filesize">
-                  {selectedMediaFile?.size ? `${(selectedMediaFile.size / (1024 * 1024)).toFixed(1)} MB` : ''}
-                </span>
+            )}
+            {replyingTo && (
+              <div className="reply-preview-bar">
+                <div className="reply-preview-content">
+                  <span className="reply-preview-sender">{replyingTo.senderName}</span>
+                  <span className="reply-preview-text">{replyingTo.content}</span>
+                </div>
+                <button
+                  type="button"
+                  className="reply-preview-close"
+                  onClick={() => setReplyingTo(null)}
+                  aria-label="Cancel reply"
+                >
+                  ×
+                </button>
               </div>
-              <button
-                type="button"
-                className="reply-preview-close"
-                onClick={clearSelectedMedia}
-                aria-label="Remove media"
-              >
-                ×
-              </button>
-            </div>
-          )}
-          {replyingTo && (
-            <div className="reply-preview-bar">
-              <div className="reply-preview-content">
-                <span className="reply-preview-sender">{replyingTo.senderName}</span>
-                <span className="reply-preview-text">{replyingTo.content}</span>
-              </div>
-              <button
-                type="button"
-                className="reply-preview-close"
-                onClick={() => setReplyingTo(null)}
-                aria-label="Cancel reply"
-              >
-                ×
-              </button>
-            </div>
-          )}
-          <div className={`chat-input-inner ${!selectedId ? 'chat-input-disabled' : ''}`}>
+            )}
             <input
               type="file"
               ref={mediaInputRef}
@@ -1640,26 +2017,16 @@ useEffect(() => {
               style={{ display: 'none' }}
               onChange={handleMediaSelect}
             />
-            <button
-              type="button"
-              className="attach-btn"
-              title="Attach photo or video"
-              disabled={!selectedId || uploadingMedia}
-              onClick={() => mediaInputRef.current?.click()}
-            >
-              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/>
-              </svg>
-            </button>
             <textarea
               ref={textareaRef}
+              className="orbit-composer-textarea"
               value={inputValue}
               onChange={(e) => {
                 setInputValue(e.target.value);
                 const t = e.target;
                 t.style.height = 'auto';
                 t.style.height = `${Math.min(t.scrollHeight, 120)}px`;
-                
+
                 const sock = getSocket();
                 if (sock && selectedId) {
                   sock.emit('typing:start', { conversationId: selectedId });
@@ -1671,31 +2038,211 @@ useEffect(() => {
               }}
               placeholder={
                 selectedId
-                  ? (selectedMediaFile ? 'Add a caption (optional)...' : (!isGroup && isDirectE2EEReady ? 'Type an encrypted message' : 'Type a message'))
+                  ? (selectedMediaFile
+                    ? 'Add a caption (optional)...'
+                    : `Write a message to ${convTitle(currentConv) || 'chat'}...`)
                   : 'Select a conversation to start messaging'
               }
-              rows={1}
+              rows={2}
               disabled={!selectedId || uploadingMedia}
               onKeyDown={handleKeyDown}
               enterKeyHint="send"
               autoComplete="off"
               autoCorrect="on"
             />
-            <button
-              type="submit"
-              className="send-btn"
-              aria-label="Send"
-              disabled={!selectedId || (!inputValue.trim() && !selectedMediaFile) || uploadingMedia}
-            >
-              {uploadingMedia ? (
-                <span className="send-btn-spinner" />
-              ) : (
-                <svg viewBox="0 0 24 24" fill="currentColor"><path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z" /></svg>
-              )}
-            </button>
+            <div className="orbit-composer-toolbar">
+              <div className="orbit-composer-tools">
+                <button
+                  type="button"
+                  className="orbit-tool-btn"
+                  title="Attach photo or video"
+                  disabled={!selectedId || uploadingMedia}
+                  onClick={() => mediaInputRef.current?.click()}
+                >
+                  <Plus size={17} />
+                </button>
+                <button
+                  type="button"
+                  className="orbit-tool-btn"
+                  title="Send photo or video"
+                  disabled={!selectedId || uploadingMedia}
+                  onClick={() => mediaInputRef.current?.click()}
+                >
+                  <ImageIcon size={16} />
+                </button>
+                <span className="orbit-enter-hint">↵ to send</span>
+              </div>
+              <button
+                type="submit"
+                className="orbit-send-pill-btn"
+                aria-label="Send"
+                disabled={!selectedId || (!inputValue.trim() && !selectedMediaFile) || uploadingMedia}
+              >
+                {uploadingMedia ? (
+                  <>
+                    <span className="send-btn-spinner" />
+                    <span>Uploading</span>
+                  </>
+                ) : (
+                  <>
+                    <span>Send</span>
+                    <ArrowUp size={15} />
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+          <div className="orbit-composer-footer">
+            <span>
+              <LockKeyhole size={12} style={{ display: 'inline', verticalAlign: '-2px', marginRight: 5 }} />
+              {(!isGroup && isDirectE2EEReady) || (isGroup && groupKeyReady) ? 'End-to-end encrypted' : 'Messages stay in your workspace'}
+            </span>
+            <span className="orbit-connection-pill">
+              {socket?.connected ? 'Connected' : 'Connecting'}
+              <span className={`orbit-status-dot ${socket?.connected ? 'online' : ''}`} />
+            </span>
           </div>
         </form>
       </main>
+
+      {/* Column 4: Orbit Right Details Sidebar */}
+      {selectedId && showRightPanel && !isMobile && (
+        <aside className="orbit-details-panel">
+          <div className="orbit-details-header">
+            <span className="orbit-details-title">Conversation</span>
+            <button
+              type="button"
+              className="orbit-header-icon-btn"
+              onClick={() => setShowRightPanel(false)}
+              title="Close panel"
+              aria-label="Close panel"
+            >
+              <X size={16} />
+            </button>
+          </div>
+
+          <div className="orbit-details-profile">
+            <div className="orbit-details-avatar-wrap">
+              {isGroup ? (
+                <GroupAvatar name={currentConv?.name} size={72} />
+              ) : (
+                <Avatar user={other} size={72} presence={isUserOnline(other?.id)} />
+              )}
+            </div>
+            <h3 className="orbit-details-name">{convTitle(currentConv)}</h3>
+            <p className="orbit-details-sub">
+              {isGroup
+                ? `${memberCount} members`
+                : (other?.bio?.trim() ? other.bio : `@${other?.username || 'user'}`)}
+            </p>
+            <div className="orbit-details-actions">
+              {!isGroup ? (
+                <button
+                  type="button"
+                  className="orbit-details-btn"
+                  onClick={() => voice.startCall()}
+                  disabled={!other || voice.phase !== 'idle'}
+                >
+                  <Phone size={14} />
+                  <span>Voice call</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="orbit-details-btn"
+                  onClick={() => { setShowGroupSettings(true); setGroupActionError(''); }}
+                >
+                  <Settings size={14} />
+                  <span>Settings</span>
+                </button>
+              )}
+              {!isGroup && (
+                <button
+                  type="button"
+                  className="orbit-details-btn orbit-details-btn--icon"
+                  onClick={() => other && setSelectedUserProfile(other)}
+                  title="View full profile"
+                >
+                  <Users size={14} />
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="orbit-details-section">
+            <div className="orbit-details-section-head">
+              <span>Shared in this chat</span>
+              <span className="orbit-details-count">{sharedMediaMessages.length}</span>
+            </div>
+            {sharedMediaMessages.length === 0 ? (
+              <p className="orbit-details-empty">No photos or videos shared yet.</p>
+            ) : (
+              <div className="orbit-shared-list">
+                {sharedMediaMessages.slice(-6).reverse().map((m, idx) => {
+                  const mUrl = m.media_url || m.mediaUrl;
+                  const isVid = (m.media_type || m.mediaType) === 'video' || /\.(mp4|webm|mov|ogg)($|\?)/i.test(mUrl || '');
+                  return (
+                    <button
+                      key={m.id || idx}
+                      type="button"
+                      className="orbit-shared-item"
+                      onClick={() => setLightboxMedia({ url: mUrl, type: isVid ? 'video' : 'image' })}
+                    >
+                      <div className="orbit-shared-icon">
+                        {isVid ? <VideoIcon size={16} /> : <ImageIcon size={16} />}
+                      </div>
+                      <div className="orbit-shared-meta">
+                        <div className="orbit-shared-name">
+                          {isVid ? 'Shared video' : 'Shared photo'}
+                        </div>
+                        <div className="orbit-shared-date">
+                          {formatConvTime(m.created_at || m.createdAt)}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {isGroup && (
+            <div className="orbit-details-section">
+              <div className="orbit-details-section-head">
+                <span>People here</span>
+                <span className="orbit-details-count">{memberCount}</span>
+              </div>
+              <div className="orbit-people-row">
+                {(currentConv?.members || []).slice(0, 5).map((m) => (
+                  <Avatar key={m.id} user={m} size={32} presence={isUserOnline(m.id)} />
+                ))}
+                {isGroupAdmin && (
+                  <button
+                    type="button"
+                    className="orbit-people-more-btn"
+                    onClick={() => { setShowGroupSettings(true); setGroupActionError(''); }}
+                    title="Manage members"
+                  >
+                    <Plus size={14} />
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          <div className="orbit-details-tip-card">
+            <div className="orbit-details-tip-title">
+              <Sparkles size={14} />
+              <span>{isGroup ? 'Group chat' : 'End-to-end encrypted'}</span>
+            </div>
+            <p className="orbit-details-tip-desc">
+              {isGroup
+                ? 'Share photos, videos, and encrypted messages with everyone in one place.'
+                : 'Messages are encrypted locally on your device so only you and the recipient can read them.'}
+            </p>
+          </div>
+        </aside>
+      )}
 
       {deleteTarget && (
         <div className="delete-modal-overlay" onClick={() => setDeleteTarget(null)}>
@@ -1835,7 +2382,7 @@ useEffect(() => {
                 disabled={uploadingAvatar}
                 onClick={() => avatarInputRef.current?.click()}
               >
-                {uploadingAvatar ? 'Uploading to Cloudinary...' : 'Change Profile Picture'}
+                {uploadingAvatar ? 'Uploading...' : 'Change Profile Picture'}
               </button>
             </div>
 

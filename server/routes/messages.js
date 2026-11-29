@@ -8,8 +8,8 @@ const {
   ensureMongoConnected,
 } = require('../mongo');
 const { authMiddleware } = require('../auth');
-const { emitToConversationMembers, isConversationMember } = require('../conversationUtils');
-const { saveAndBroadcastEncryptedMessage } = require('../e2eeMessages');
+const { emitToConversationMembers, isConversationMember, isGroupConversation } = require('../conversationUtils');
+const { saveAndBroadcastEncryptedMessage, ENCRYPTED_PREVIEW } = require('../e2eeMessages');
 const { createUploader, getUploadedFileUrl } = require('../cloudinary');
 
 function createRouter(io) {
@@ -162,6 +162,77 @@ function createRouter(io) {
     } catch (err) {
       console.error('[E2EE] POST /send-encrypted failed:', err);
       return res.status(err.status || 500).json({ error: err.message || 'Failed to send encrypted message' });
+    }
+  });
+
+  router.post('/send-group-encrypted', async (req, res) => {
+    try {
+      await ensureMongoConnected();
+      const { conversationId, ciphertext, iv, replyToId, replyToContent: clientReplyContent, replyToSenderName: clientReplySender, mediaUrl, mediaType } = req.body;
+      const convId = parseInt(conversationId, 10);
+      const ct = typeof ciphertext === 'string' ? ciphertext.trim() : '';
+      const ivStr = typeof iv === 'string' ? iv.trim() : '';
+      const replyId = replyToId ? parseInt(replyToId, 10) : null;
+
+      if (!convId || Number.isNaN(convId)) {
+        return res.status(400).json({ error: 'Valid conversationId required' });
+      }
+      if (!(await isConversationMember(convId, req.user.id)) || !(await isGroupConversation(convId))) {
+        return res.status(403).json({ error: 'Group conversation not found or access denied' });
+      }
+      if (!ct || !ivStr) {
+        return res.status(400).json({ error: 'ciphertext and iv are required' });
+      }
+
+      const replyToContent = clientReplyContent || null;
+      const replyToSenderName = clientReplySender || null;
+
+      const messageSqlId = await nextMessageId();
+      const msg = await Message.create({
+        sqlId: messageSqlId,
+        conversationSqlId: convId,
+        senderSqlId: Number(req.user.id),
+        receiverSqlId: null,
+        content: ENCRYPTED_PREVIEW,
+        ciphertext: ct,
+        iv: ivStr,
+        mediaUrl: mediaUrl || null,
+        mediaType: mediaType || null,
+        replyToId: replyId,
+        replyToContent,
+        replyToSenderName,
+      });
+
+      const senderDoc = await findUserBySqlId(req.user.id);
+      const payload = {
+        id: msg.sqlId,
+        conversation_id: convId,
+        conversationId: convId,
+        sender_id: msg.senderSqlId,
+        receiver_id: null,
+        content: ENCRYPTED_PREVIEW,
+        ciphertext: ct,
+        iv: ivStr,
+        encrypted: true,
+        media_url: msg.mediaUrl,
+        media_type: msg.mediaType,
+        mediaUrl: msg.mediaUrl,
+        mediaType: msg.mediaType,
+        created_at: msg.createdAt,
+        sender: formatUser(senderDoc),
+        reply_to_id: replyId,
+        reply_to_content: replyToContent,
+        reply_to_sender_name: replyToSenderName,
+        replyToId: replyId,
+        replyToContent,
+        replyToSenderName,
+      };
+
+      emitToConversationMembers(io, convId, 'message:new', payload);
+      return res.status(201).json(payload);
+    } catch (err) {
+      console.error('[E2EE] POST /send-group-encrypted failed:', err);
+      return res.status(500).json({ error: err.message || 'Failed to send encrypted group message' });
     }
   });
 

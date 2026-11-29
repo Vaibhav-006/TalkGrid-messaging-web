@@ -148,3 +148,20 @@ export async function verifyKeyPairMatches(privateKey, publicKeyBase64) {
     return false;
   }
 }
+
+/** Generate a random AES-256-GCM symmetric key for a group chat. */
+export async function generateGroupKey() {
+  return subtle.generateKey(AES_GCM_PARAMS, /* extractable */ true, ['encrypt', 'decrypt']);
+}
+
+/** Export an AES-256-GCM group key as Base64 raw bytes so it can be encrypted per-member. */
+export async function exportGroupKey(groupKey) {
+  const raw = await subtle.exportKey('raw', groupKey);
+  return bufferToBase64(raw);
+}
+
+/** Import a Base64 raw AES-256-GCM group key for encrypting/decrypting group messages. */
+export async function importGroupKey(base64Str) {
+  const raw = base64ToBuffer(base64Str);
+  return subtle.importKey('raw', raw, AES_GCM_PARAMS, /* extractable */ false, ['encrypt', 'decrypt']);
+}

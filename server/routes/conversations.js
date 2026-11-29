@@ -330,6 +330,7 @@ function createRouter(io) {
       }
 
       conv.members = conv.members.filter((m) => m.userId !== myId);
+      conv.encryptedGroupKeys = (conv.encryptedGroupKeys || []).filter((k) => k.userId !== myId);
       if (conv.members.length === 0) {
         await Message.deleteMany({ conversationSqlId: convId });
         await Conversation.deleteOne({ sqlId: convId });
@@ -367,6 +368,87 @@ function createRouter(io) {
     } catch (err) {
       console.error('DELETE group error:', err);
       return res.status(500).json({ error: err.message || 'Failed to delete group' });
+    }
+  });
+
+  router.get('/:id/group-key', async (req, res) => {
+    try {
+      await ensureMongoConnected();
+      const convId = parseInt(req.params.id, 10);
+      const myId = Number(req.user.id);
+      const conv = await Conversation.findOne({ sqlId: convId }).lean();
+      if (!conv || !conv.isGroup) {
+        return res.status(404).json({ error: 'Group conversation not found' });
+      }
+      const isMember = conv.members?.some((m) => Number(m.userId) === myId);
+      if (!isMember) {
+        return res.status(403).json({ error: 'Not a member of this group' });
+      }
+
+      const memberIds = (conv.members || []).map((m) => Number(m.userId));
+      const users = await User.find({ sqlId: { $in: memberIds } })
+        .select('sqlId publicKey')
+        .lean();
+
+      const existingKeys = conv.encryptedGroupKeys || [];
+      const myKey = existingKeys.find((k) => Number(k.userId) === myId) || null;
+      const keyUserIds = new Set(existingKeys.map((k) => Number(k.userId)));
+
+      return res.json({
+        myKey,
+        hasAnyKeys: existingKeys.length > 0,
+        memberPublicKeys: users
+          .filter((u) => !!u.publicKey)
+          .map((u) => ({ userId: u.sqlId, publicKey: u.publicKey })),
+        missingMemberIds: memberIds.filter((uid) => !keyUserIds.has(uid)),
+      });
+    } catch (err) {
+      console.error('GET group-key error:', err);
+      return res.status(500).json({ error: 'Failed to load group encryption keys' });
+    }
+  });
+
+  router.put('/:id/group-keys', async (req, res) => {
+    try {
+      await ensureMongoConnected();
+      const convId = parseInt(req.params.id, 10);
+      const myId = Number(req.user.id);
+      const { keys } = req.body || {};
+      if (!Array.isArray(keys) || keys.length === 0) {
+        return res.status(400).json({ error: 'keys array required' });
+      }
+
+      const conv = await Conversation.findOne({ sqlId: convId });
+      if (!conv || !conv.isGroup) {
+        return res.status(404).json({ error: 'Group conversation not found' });
+      }
+      const isMember = conv.members?.some((m) => Number(m.userId) === myId);
+      if (!isMember) {
+        return res.status(403).json({ error: 'Not a member of this group' });
+      }
+
+      const validMemberIds = new Set((conv.members || []).map((m) => Number(m.userId)));
+      const map = new Map((conv.encryptedGroupKeys || []).map((k) => [Number(k.userId), k]));
+
+      for (const entry of keys) {
+        const uid = Number(entry?.userId);
+        const enc = typeof entry?.encryptedKey === 'string' ? entry.encryptedKey.trim() : '';
+        const iv = typeof entry?.iv === 'string' ? entry.iv.trim() : '';
+        if (!uid || !validMemberIds.has(uid) || !enc || !iv) continue;
+        map.set(uid, {
+          userId: uid,
+          senderId: myId,
+          encryptedKey: enc,
+          iv,
+        });
+      }
+
+      conv.encryptedGroupKeys = Array.from(map.values());
+      await conv.save();
+      return res.json({ ok: true });
+    } catch (err) {
+      console.error('PUT group-keys error:', err);
+      return res.status(500).json({ error: 'Failed to save group encryption keys' });
     }
   });
 

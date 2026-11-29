@@ -139,6 +139,40 @@ export async function sendEncryptedMessage(conversationId, receiverId, ciphertex
   return data;
 }
 
+/** Send an encrypted group message (ciphertext + IV computed with shared group key). */
+export async function sendGroupEncryptedMessage(conversationId, ciphertext, iv, replyToId = null, replyToContent = null, replyToSenderName = null, mediaUrl = null, mediaType = null) {
+  const res = await fetch(`${API}/messages/send-group-encrypted`, {
+    method: 'POST',
+    headers: headers(),
+    body: JSON.stringify({ conversationId, ciphertext, iv, replyToId, replyToContent, replyToSenderName, mediaUrl, mediaType }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Failed to send encrypted group message');
+  return data;
+}
+
+/** Fetch current user's encrypted group key + member public keys for a group chat. */
+export async function getGroupKeyStatus(conversationId) {
+  const res = await fetch(`${API}/conversations/${conversationId}/group-key`, {
+    headers: headers(),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Failed to load group encryption keys');
+  return data;
+}
+
+/** Upload per-member encrypted group keys. */
+export async function uploadGroupKeys(conversationId, keys) {
+  const res = await fetch(`${API}/conversations/${conversationId}/group-keys`, {
+    method: 'PUT',
+    headers: headers(),
+    body: JSON.stringify({ keys }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Failed to save group encryption keys');
+  return data;
+}
+
 /** Upload image or video to Cloudinary for in-chat media. */
 export async function uploadChatMedia(file) {
   const t = getToken();
